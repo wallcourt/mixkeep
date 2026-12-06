@@ -11,9 +11,15 @@
 
 > Mixkeep is an independent project. It is not affiliated with, endorsed by, or sponsored by Spotify, Apple or YouTube.
 
-## Install
+## Download the app
 
-You need Python 3.10 or newer. ffmpeg is included; if you already have ffmpeg installed, Mixkeep uses yours instead.
+Get the latest version for Mac or Windows from **[Releases](https://github.com/wallcourt/mixkeep/releases/latest)**. Mac: open the `.dmg` and drag Mixkeep to Applications. Windows: unzip it and run `Mixkeep.exe`. The release page explains the one-time security prompt, which appears because the app isn't signed with a paid developer certificate yet.
+
+The app needs nothing else installed, and it keeps its YouTube downloader up to date by itself.
+
+## Install with Python
+
+For Linux, or if you'd rather use the terminal. You need Python 3.10 or newer. ffmpeg is included; if you already have ffmpeg installed, Mixkeep uses yours instead.
 
 Until Mixkeep is on PyPI, install it from a copy of this repository:
 
@@ -106,10 +112,14 @@ python3 -m venv .venv
 | Download and convert | `mixkeep/youtube.py` | yt-dlp best audio → ffmpeg → MP3, then ID3 tags with mutagen. |
 | Sync | `mixkeep/converter.py` | Compares the playlist with the folder's `.mixkeep.json` (songs are tracked by the service's ID, not the file name), renames and moves files, then downloads what's missing, 3 at a time. Shared by the terminal and web versions. |
 | Web UI | `mixkeep/web.py`, `mixkeep/templates/index.html` | Flask, bound to 127.0.0.1 only. |
-| Startup | `mixkeep/launcher.py`, `mixkeep/updater.py` | Updates yt-dlp (daily at most) before it's imported, then runs the CLI. |
+| Startup | `mixkeep/launcher.py`, `mixkeep/updater.py` | Updates yt-dlp (daily at most) before it's imported, then runs the CLI. pip installs upgrade with pip; the desktop app downloads the new yt-dlp from PyPI, checks its SHA-256 and loads it in place of the bundled copy, falling back to the bundled one if it fails. |
+| Helper programs | `mixkeep/tools.py` | Finds ffmpeg and Deno (the JavaScript runtime YouTube's challenges need) for pip installs and the desktop app. |
+| Desktop app | `mixkeep/desktop.py`, `packaging/` | The web UI in a native window (pywebview), built with PyInstaller by `.github/workflows/release.yml`. `--selftest` checks a build. Pushing a `v*` tag publishes a release. |
+
+To build the desktop app locally: `pip install -e ".[build]" && python packaging/notices.py && pyinstaller packaging/mixkeep.spec`.
 
 Tests run on Linux, macOS and Windows with Python 3.10 and 3.14 on every push, plus weekly against the newest yt-dlp.
 
 ## License
 
-Mixkeep is [MIT](LICENSE) licensed. The ffmpeg binary that's installed alongside it (through the `imageio-ffmpeg` package) is a separate program under the GPL.
+Mixkeep's code is [MIT](LICENSE) licensed. The ffmpeg binary installed alongside it (through the `imageio-ffmpeg` package) is a separate program under the GPL. The desktop app bundles FFmpeg and mutagen, both GPL, so the app as a whole is distributed under the GNU GPL v2 or later. Its `THIRD-PARTY-NOTICES.txt` lists every bundled component, with source links.

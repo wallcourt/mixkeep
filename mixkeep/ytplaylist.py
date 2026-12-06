@@ -13,6 +13,7 @@ from urllib.parse import parse_qs, urlparse
 import yt_dlp
 
 from .models import Collection, SourceError, Track
+from .tools import ydl_opts
 
 _HOSTS = {"youtube.com", "www.youtube.com", "m.youtube.com", "music.youtube.com", "youtu.be"}
 _ID_RE = re.compile(r"^[A-Za-z0-9_-]{11}$")
@@ -137,8 +138,7 @@ def fetch(url: str, timeout: float = 30) -> Collection:
     kind, yid = parsed
     target = (f"https://www.youtube.com/playlist?list={yid}" if kind == "playlist"
               else f"https://www.youtube.com/watch?v={yid}")
-    opts = {"quiet": True, "no_warnings": True, "extract_flat": "in_playlist",
-            "skip_download": True, "socket_timeout": timeout}
+    opts = ydl_opts(extract_flat="in_playlist", skip_download=True, socket_timeout=timeout)
     try:
         with yt_dlp.YoutubeDL(opts) as ydl:
             info = ydl.extract_info(target, download=False)

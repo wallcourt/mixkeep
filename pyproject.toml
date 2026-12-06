@@ -11,7 +11,7 @@ license = "MIT"
 license-files = ["LICENSE"]
 requires-python = ">=3.10"
 dependencies = [
-    "yt-dlp>=2025.1.1",
+    "yt-dlp[default,deno]>=2026.1.29",  # deno + yt-dlp-ejs: the JavaScript runtime YouTube needs
     "flask>=3.0",
     "mutagen>=1.47",
     "requests>=2.31",
@@ -27,8 +27,15 @@ classifiers = [
     "Topic :: Multimedia :: Sound/Audio",
 ]
 
+[project.optional-dependencies]
+desktop = ["pywebview>=5.0"]
+build = ["pywebview>=5.0", "pyinstaller>=6.10"]
+
 [project.scripts]
 mixkeep = "mixkeep.launcher:main"
+
+[project.gui-scripts]
+mixkeep-desktop = "mixkeep.desktop:main"
 
 [tool.setuptools.packages.find]
 include = ["mixkeep*"]

@@ -2,9 +2,7 @@
 
 from __future__ import annotations
 
-import functools
 import re
-import shutil
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -13,6 +11,7 @@ from mutagen.easyid3 import EasyID3
 from mutagen.id3 import ID3NoHeaderError
 
 from .models import Track
+from .tools import ydl_opts
 
 SEARCH_RESULTS = 8
 GOOD_SCORE = 80  # stop trying fallback queries once a result scores this well
@@ -133,12 +132,7 @@ def _score(track: Track, entry: dict) -> float:
 
 
 def _search(query: str) -> list[dict]:
-    opts = {
-        "quiet": True,
-        "no_warnings": True,
-        "extract_flat": "in_playlist",
-        "skip_download": True,
-    }
+    opts = ydl_opts(extract_flat="in_playlist", skip_download=True)
     with yt_dlp.YoutubeDL(opts) as ydl:
         result = ydl.extract_info(f"ytsearch{SEARCH_RESULTS}:{query}", download=False)
     return [e for e in (result.get("entries") or []) if e and e.get("id")]
@@ -223,18 +217,6 @@ def track_filename(track: Track, total: int) -> str:
     return safe_filename(f"{track.index:0{width}d} - {track.artist} - {track.title}") + ".mp3"
 
 
-@functools.lru_cache(maxsize=1)
-def ffmpeg_location() -> str | None:
-    """ffmpeg for yt-dlp: the system's if installed (it comes with ffprobe), else the bundled one."""
-    if shutil.which("ffmpeg"):
-        return None  # yt-dlp finds it on PATH
-    try:
-        import imageio_ffmpeg
-        return imageio_ffmpeg.get_ffmpeg_exe()
-    except Exception:  # noqa: BLE001 - missing package or no binary for this platform
-        return None
-
-
 def download_mp3(
     url: str,
     dest: Path,
@@ -247,9 +229,7 @@ def download_mp3(
     """
     dest.parent.mkdir(parents=True, exist_ok=True)
     stem = dest.with_suffix("")
-    opts = {
-        "quiet": True,
-        "no_warnings": True,
+    opts = ydl_opts(**{
         "noprogress": True,
         "format": "bestaudio/best",
         "outtmpl": str(stem) + ".%(ext)s",
@@ -261,11 +241,9 @@ def download_mp3(
             }
         ],
         "noplaylist": True,
-    }
+    })
     if progress_hook:
         opts["progress_hooks"] = [progress_hook]
-    if location := ffmpeg_location():
-        opts["ffmpeg_location"] = location
     with yt_dlp.YoutubeDL(opts) as ydl:
         info = ydl.extract_info(url, download=True)
     if not dest.exists():

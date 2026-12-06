@@ -14,7 +14,9 @@ from flask import Flask, abort, jsonify, render_template, request, send_file
 
 from . import converter, sources, youtube
 
-OUT_ROOT = Path.home() / "Music" / "Mixkeep"  # replaced by serve()
+OUT_ROOT = Path.home() / "Music" / "Mixkeep"  # replaced by serve() / start_in_thread()
+DESKTOP = False  # True inside the desktop app: no browser downloads, folder picker available
+_on_output_change = None  # desktop app callback to remember a newly chosen folder
 
 app = Flask(__name__)
 jobs: dict[str, converter.Job] = {}
@@ -24,6 +26,37 @@ jobs_lock = threading.Lock()
 @app.get("/")
 def index():
     return render_template("index.html")
+
+
+@app.get("/api/config")
+def get_config():
+    return jsonify(desktop=DESKTOP, output_dir=str(OUT_ROOT))
+
+
+@app.post("/api/output-dir")
+def set_output_dir():
+    """Change where music is saved (desktop app; the terminal version uses -o)."""
+    global OUT_ROOT
+    raw = ((request.get_json(silent=True) or {}).get("path") or "").strip()
+    if not raw:
+        return jsonify(error="Choose a folder."), 400
+    folder = Path(raw).expanduser()
+    if any(j.state in ("starting", "running") for j in jobs.values()):
+        return jsonify(error="Wait for the current conversion to finish first."), 409
+    try:
+        folder.mkdir(parents=True, exist_ok=True)
+    except OSError as e:
+        return jsonify(error=f"Can't use that folder: {e.strerror or e}"), 400
+    OUT_ROOT = folder.resolve()
+    if _on_output_change:
+        _on_output_change(OUT_ROOT)
+    return jsonify(output_dir=str(OUT_ROOT))
+
+
+@app.post("/api/reveal-output")
+def reveal_output():
+    _open_folder(OUT_ROOT)
+    return ("", 204)
 
 
 @app.post("/api/jobs")
@@ -131,10 +164,15 @@ def job_zip(job_id: str):
 def reveal(job_id: str):
     """Open the output folder in Finder / Explorer (the server runs on the user's machine)."""
     job = jobs.get(job_id) or abort(404)
-    if job.folder and job.folder.exists():
-        cmd = {"darwin": ["open"], "win32": ["explorer"]}.get(sys.platform, ["xdg-open"])
-        subprocess.Popen([*cmd, str(job.folder)])
+    if job.folder:
+        _open_folder(job.folder)
     return ("", 204)
+
+
+def _open_folder(folder: Path) -> None:
+    if folder.exists():
+        cmd = {"darwin": ["open"], "win32": ["explorer"]}.get(sys.platform, ["xdg-open"])
+        subprocess.Popen([*cmd, str(folder)])
 
 
 def _free_port(preferred: int) -> int:
@@ -148,15 +186,50 @@ def _free_port(preferred: int) -> int:
     raise RuntimeError(f"No free port between {preferred} and {preferred + 19}.")
 
 
+def _make_server(port: int):
+    """A threaded server on 127.0.0.1 only.
+
+    Python's HTTP server normally does a reverse DNS lookup of its address when it
+    starts (socket.getfqdn), which can hang for ~30 s on some Macs. A local-only server
+    has no use for it, so it's skipped.
+    """
+    import socketserver
+
+    from werkzeug.serving import ThreadedWSGIServer
+
+    class LocalServer(ThreadedWSGIServer):
+        def server_bind(self):
+            socketserver.TCPServer.server_bind(self)
+            self.server_name, self.server_port = "localhost", self.server_address[1]
+
+    return LocalServer("127.0.0.1", _free_port(port), app)
+
+
+def start_in_thread(out_root: Path, port: int = 5050, on_output_change=None):
+    """Start the server in a background thread (desktop app). Returns (url, server)."""
+    global OUT_ROOT, DESKTOP, _on_output_change
+    OUT_ROOT = out_root.expanduser().resolve()
+    OUT_ROOT.mkdir(parents=True, exist_ok=True)
+    DESKTOP, _on_output_change = True, on_output_change
+    server = _make_server(port)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    return f"http://127.0.0.1:{server.server_port}/", server
+
+
 def serve(out_root: Path, port: int = 5050, open_browser: bool = True) -> None:
     """Run the web UI on this machine only (127.0.0.1) until Ctrl+C."""
     global OUT_ROOT
     OUT_ROOT = out_root.expanduser().resolve()
     OUT_ROOT.mkdir(parents=True, exist_ok=True)
-    port = _free_port(port)
-    url = f"http://127.0.0.1:{port}/"
+    server = _make_server(port)
+    url = f"http://127.0.0.1:{server.server_port}/"
     print(f"Mixkeep is running at {url}\nSaving music to {OUT_ROOT}\nPress Ctrl+C to stop.")
     if open_browser:
         import webbrowser
-        threading.Timer(0.8, webbrowser.open, args=(url,)).start()
-    app.run(host="127.0.0.1", port=port, threaded=True)
+        threading.Timer(0.5, webbrowser.open, args=(url,)).start()
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        print("\nStopped.")
+    finally:
+        server.server_close()
