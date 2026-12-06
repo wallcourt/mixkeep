@@ -92,9 +92,13 @@ def selftest() -> int:
         out = subprocess.run([exe, *args], capture_output=True, text=True, timeout=60, check=True)
         return out.stdout.splitlines()[0]
 
-    def ffmpeg():
+    def ffmpeg_bundled():
+        # Always check the bundled copy: it's what users without ffmpeg rely on.
         import imageio_ffmpeg
-        return run_version(tools.ffmpeg_location() or imageio_ffmpeg.get_ffmpeg_exe(), "-version")
+        return run_version(imageio_ffmpeg.get_ffmpeg_exe(), "-version")
+
+    def ffmpeg_in_use():
+        return tools.ffmpeg_location() or "installed ffmpeg on PATH"
 
     def deno():
         path = tools.deno_path()
@@ -112,7 +116,8 @@ def selftest() -> int:
     check("yt-dlp", lambda: __import__("yt_dlp").version.__version__)
     check("yt-dlp-ejs", lambda: __import__("yt_dlp_ejs").__name__)
     check("mutagen", lambda: __import__("mutagen").version_string)
-    check("ffmpeg", ffmpeg)
+    check("ffmpeg (bundled)", ffmpeg_bundled)
+    check("ffmpeg (in use)", ffmpeg_in_use)
     check("deno", deno)
     check("web ui", web_ui)
     check("sources", lambda: __import__("mixkeep.sources", fromlist=["x"]).SERVICE_NAMES)
