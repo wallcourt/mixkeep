@@ -1,5 +1,7 @@
 # Mixkeep
 
+[![tests](https://github.com/wallcourt/mixkeep/actions/workflows/tests.yml/badge.svg)](https://github.com/wallcourt/mixkeep/actions/workflows/tests.yml)
+
 **Keep your playlists as MP3s you own.** Paste a public Spotify, Apple Music or YouTube playlist link and Mixkeep turns it into tagged MP3 files plus an `.m3u8` playlist that any player can open: VLC, foobar2000, Rockbox, an iPod, a car USB stick, Plex, Jellyfin, your phone. When the playlist changes, run it again and only the new songs are downloaded.
 
 - **No accounts or API keys.** Paste a link and go.
@@ -11,7 +13,7 @@
 
 ## Install
 
-You need Python 3.10 or newer and [ffmpeg](https://ffmpeg.org/download.html) (macOS: `brew install ffmpeg`; Windows: `winget install ffmpeg`; Linux: your package manager).
+You need Python 3.10 or newer. ffmpeg is included; if you already have ffmpeg installed, Mixkeep uses yours instead.
 
 Until Mixkeep is on PyPI, install it from a copy of this repository:
 
@@ -83,7 +85,7 @@ The web page lists everything you've converted under **Your playlists**, with **
 - **Private playlists can't be read.**
 - **Matching is good but not perfect.** In testing it matched 50 of 50 songs on a current Top Hits playlist (both Spotify and Apple Music) and 13 of 13 on a full album. Obscure songs can still pick the wrong upload, and not every wrong pick gets flagged. Every song links to its video so you can spot-check.
 - **Sound quality is capped by YouTube** (roughly 128–160 kbps). Choosing 320 kbps makes bigger files, not better-sounding ones.
-- **YouTube changes often.** If downloads start failing, update yt-dlp: `pip install -U yt-dlp` in the same environment as Mixkeep.
+- **YouTube changes often.** Mixkeep keeps yt-dlp, the library that does the downloading, up to date by itself: once a day at most, it checks for a new release when you start it. Turn this off with `--no-update` or `MIXKEEP_NO_UPDATE=1`. If downloads still fail, update Mixkeep itself.
 
 ## Legal
 
@@ -104,7 +106,10 @@ python3 -m venv .venv
 | Download and convert | `mixkeep/youtube.py` | yt-dlp best audio → ffmpeg → MP3, then ID3 tags with mutagen. |
 | Sync | `mixkeep/converter.py` | Compares the playlist with the folder's `.mixkeep.json` (songs are tracked by the service's ID, not the file name), renames and moves files, then downloads what's missing, 3 at a time. Shared by the terminal and web versions. |
 | Web UI | `mixkeep/web.py`, `mixkeep/templates/index.html` | Flask, bound to 127.0.0.1 only. |
+| Startup | `mixkeep/launcher.py`, `mixkeep/updater.py` | Updates yt-dlp (daily at most) before it's imported, then runs the CLI. |
+
+Tests run on Linux, macOS and Windows with Python 3.10 and 3.14 on every push, plus weekly against the newest yt-dlp.
 
 ## License
 
-[MIT](LICENSE)
+Mixkeep is [MIT](LICENSE) licensed. The ffmpeg binary that's installed alongside it (through the `imageio-ffmpeg` package) is a separate program under the GPL.

@@ -15,6 +15,7 @@ dependencies = [
     "flask>=3.0",
     "mutagen>=1.47",
     "requests>=2.31",
+    "imageio-ffmpeg>=0.5",  # bundled ffmpeg, used when none is installed
 ]
 keywords = ["mp3", "playlist", "offline", "music", "yt-dlp", "sync"]
 classifiers = [
@@ -27,7 +28,7 @@ classifiers = [
 ]
 
 [project.scripts]
-mixkeep = "mixkeep.cli:main"
+mixkeep = "mixkeep.launcher:main"
 
 [tool.setuptools.packages.find]
 include = ["mixkeep*"]

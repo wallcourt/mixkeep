@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import functools
 import re
+import shutil
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -221,6 +223,18 @@ def track_filename(track: Track, total: int) -> str:
     return safe_filename(f"{track.index:0{width}d} - {track.artist} - {track.title}") + ".mp3"
 
 
+@functools.lru_cache(maxsize=1)
+def ffmpeg_location() -> str | None:
+    """ffmpeg for yt-dlp: the system's if installed (it comes with ffprobe), else the bundled one."""
+    if shutil.which("ffmpeg"):
+        return None  # yt-dlp finds it on PATH
+    try:
+        import imageio_ffmpeg
+        return imageio_ffmpeg.get_ffmpeg_exe()
+    except Exception:  # noqa: BLE001 - missing package or no binary for this platform
+        return None
+
+
 def download_mp3(
     url: str,
     dest: Path,
@@ -250,6 +264,8 @@ def download_mp3(
     }
     if progress_hook:
         opts["progress_hooks"] = [progress_hook]
+    if location := ffmpeg_location():
+        opts["ffmpeg_location"] = location
     with yt_dlp.YoutubeDL(opts) as ydl:
         info = ydl.extract_info(url, download=True)
     if not dest.exists():

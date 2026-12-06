@@ -105,6 +105,8 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--delete-removed", action="store_true",
                    help="permanently delete songs removed from the playlist "
                         f"(default: move them to a '{converter.REMOVED_DIR}' subfolder)")
+    p.add_argument("--no-update", action="store_true",
+                   help="don't check for a newer yt-dlp (also: MIXKEEP_NO_UPDATE=1)")
     ui = p.add_argument_group("web UI (when no link is given)")
     ui.add_argument("--port", type=int, default=5050, help="port to try first (default: 5050)")
     ui.add_argument("--no-browser", action="store_true", help="don't open a browser tab")
