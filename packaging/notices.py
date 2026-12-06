@@ -29,8 +29,11 @@ or (at your option) any later version. Corresponding source code:
 
   Mixkeep:     https://github.com/wallcourt/mixkeep
   mutagen:     https://github.com/quodlibet/mutagen   (version listed below)
-  FFmpeg:      https://ffmpeg.org/download.html       (version listed below; binary
-               from the imageio-ffmpeg project, https://github.com/imageio/imageio-ffmpeg)
+  FFmpeg:      https://ffmpeg.org/download.html       (version listed below). The binary
+               comes from the imageio-ffmpeg project (https://github.com/imageio/imageio-ffmpeg),
+               which uses these builds: Windows https://www.gyan.dev/ffmpeg/builds/,
+               macOS Intel https://evermeet.cx/ffmpeg/, others built by imageio-binaries
+               (https://github.com/imageio/imageio-binaries).
   Deno:        https://github.com/denoland/deno       (MIT)
   Python:      https://www.python.org/downloads/source/ (PSF License)
 
