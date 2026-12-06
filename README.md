@@ -1,0 +1,110 @@
+# Mixkeep
+
+**Keep your playlists as MP3s you own.** Paste a public Spotify, Apple Music or YouTube playlist link and Mixkeep turns it into tagged MP3 files plus an `.m3u8` playlist that any player can open: VLC, foobar2000, Rockbox, an iPod, a car USB stick, Plex, Jellyfin, your phone. When the playlist changes, run it again and only the new songs are downloaded.
+
+- **No accounts or API keys.** Paste a link and go.
+- **Check the matches.** Songs from Spotify and Apple Music are matched to YouTube uploads. Doubtful matches are flagged with the reason. You can preview the alternatives, pick another, or paste your own link, and Mixkeep remembers your fixes.
+- **Stays in sync.** New songs are added, removed ones are set aside, and files are renumbered when the playlist is reordered. Nothing you already have is downloaded again.
+- **Runs on your computer.** It's a small app with a web page that only your own machine can reach. Nothing is uploaded anywhere.
+
+> Mixkeep is an independent project. It is not affiliated with, endorsed by, or sponsored by Spotify, Apple or YouTube.
+
+## Install
+
+You need Python 3.10 or newer and [ffmpeg](https://ffmpeg.org/download.html) (macOS: `brew install ffmpeg`; Windows: `winget install ffmpeg`; Linux: your package manager).
+
+Until Mixkeep is on PyPI, install it from a copy of this repository:
+
+```bash
+python3 -m venv .venv
+.venv/bin/pip install .
+```
+
+## Use it
+
+```bash
+mixkeep
+```
+
+This opens Mixkeep in your browser. Paste a link and click **Convert**. Your music is saved to `~/Music/Mixkeep/<playlist name>/` as `01 - Artist - Title.mp3`, `02 - …`, next to a `<playlist name>.m3u8` file.
+
+Prefer the terminal?
+
+```bash
+mixkeep "https://open.spotify.com/playlist/…"      # convert, or update if converted before
+mixkeep --all                                       # update every playlist you've converted
+mixkeep --help                                      # options: output folder, bitrate, parallel downloads…
+```
+
+Set `MIXKEEP_OUTPUT` (or pass `-o`) to save somewhere other than `~/Music/Mixkeep`.
+
+## Supported links
+
+| Service | Playlists | Albums | Songs |
+|---|---|---|---|
+| Spotify | ✓ (first 100 songs) | ✓ | ✓ |
+| Apple Music | ✓ | ✓ | ✓ (`/song/…` or `album/…?i=…`) |
+| YouTube / YouTube Music | ✓ (no limit) | ✓ (YouTube Music albums) | ✓ (single video) |
+
+Playlists must be public (shared by link). For YouTube links, the videos are used exactly as listed. Artist and title tags are worked out from the video titles, which handles common formats like "Artist - Song (Official Video)" and "Song - Artist". Unusual titles can come out wrong. Private and deleted videos are skipped, with a note.
+
+## Reviewing matches
+
+When a conversion finishes, Mixkeep opens on **Needs review** if anything looks off: songs it couldn't find, or matches whose length differs from the original by more than 15 seconds or whose title or channel only loosely fits. Open a song to:
+
+- see the video that's in your MP3 now, and up to four alternatives with their length compared to the original;
+- **Preview** any of them right in the page;
+- **Use this** to re-download from a different video (your current MP3 is kept if that fails);
+- **Looks right** to dismiss the flag;
+- search YouTube yourself, or paste any YouTube or YouTube Music link.
+
+Fixes are saved in the playlist folder (`.mixkeep.json`), so later syncs reuse them, even if you delete the MP3s. Any song can be changed from **All tracks**, flagged or not.
+
+## Keeping playlists in sync
+
+Converting a playlist you've converted before updates it:
+
+- **New songs** are downloaded and marked *New*.
+- **Removed songs** are moved to a `Removed from playlist/` subfolder, or deleted if you tick that option (`--delete-removed` in the terminal).
+- **Reordered playlists** keep their files: MP3s are renamed so the numbers and track-number tags match the new order.
+- **Songs added back** are restored from `Removed from playlist/` instead of downloaded again.
+- **Renamed playlists** keep their folder, which is renamed to match.
+- **Songs that failed** last time are retried.
+
+The web page lists everything you've converted under **Your playlists**, with **Sync** and **Sync all** buttons. To sync automatically, schedule `mixkeep --all`, for example every morning at 8 with `crontab -e` (adjust the path to where `mixkeep` is installed):
+
+```
+0 8 * * * /path/to/mixkeep --all >> ~/Music/Mixkeep/sync.log 2>&1
+```
+
+## Limitations
+
+- **Spotify playlists stop at 100 songs.** That's all Spotify shares publicly, and Mixkeep warns when a playlist hits the limit. Apple Music may cut off very long playlists too; Mixkeep checks the song count Apple reports and warns if any are missing.
+- **Private playlists can't be read.**
+- **Matching is good but not perfect.** In testing it matched 50 of 50 songs on a current Top Hits playlist (both Spotify and Apple Music) and 13 of 13 on a full album. Obscure songs can still pick the wrong upload, and not every wrong pick gets flagged. Every song links to its video so you can spot-check.
+- **Sound quality is capped by YouTube** (roughly 128–160 kbps). Choosing 320 kbps makes bigger files, not better-sounding ones.
+- **YouTube changes often.** If downloads start failing, update yt-dlp: `pip install -U yt-dlp` in the same environment as Mixkeep.
+
+## Legal
+
+Mixkeep is meant for personal use with music you have the right to copy. Downloading from YouTube may break YouTube's Terms of Service, and copyright law differs between countries. You're responsible for how you use it. Please don't run Mixkeep as a public website or service.
+
+## Development
+
+```bash
+python3 -m venv .venv
+.venv/bin/pip install -e .
+.venv/bin/python -m unittest discover tests      # offline: the music services are faked
+```
+
+| Step | Module | Notes |
+|---|---|---|
+| Read the track list | `mixkeep/sources.py` → `spotify.py`, `applemusic.py`, `ytplaylist.py` | Recognises the link and reads it without API keys. Spotify: the public embed page (its official API only returns playlists the signed-in user owns). Apple Music: JSON embedded in the public page. YouTube: yt-dlp. |
+| Find the song on YouTube | `mixkeep/youtube.py` | Scores up to 8 search results on duration (the strongest signal), channel, title and artist words, with penalties for live, cover, remix, sped-up and alternate-edition uploads. Tries other search wordings when YouTube returns nothing. |
+| Download and convert | `mixkeep/youtube.py` | yt-dlp best audio → ffmpeg → MP3, then ID3 tags with mutagen. |
+| Sync | `mixkeep/converter.py` | Compares the playlist with the folder's `.mixkeep.json` (songs are tracked by the service's ID, not the file name), renames and moves files, then downloads what's missing, 3 at a time. Shared by the terminal and web versions. |
+| Web UI | `mixkeep/web.py`, `mixkeep/templates/index.html` | Flask, bound to 127.0.0.1 only. |
+
+## License
+
+[MIT](LICENSE)

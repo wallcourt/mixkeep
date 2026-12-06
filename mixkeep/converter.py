@@ -1,0 +1,527 @@
+"""Convert / sync a playlist (Spotify, Apple Music or YouTube): match each track on YouTube, download, tag, write M3U.
+
+Each output folder holds a `.mixkeep.json` manifest recording, per source
+track, which file and which YouTube video it came from. That makes every run a
+sync: re-running a playlist downloads only new tracks, renumbers files whose
+position changed, moves removed tracks into REMOVED_DIR (or deletes them), and
+restores tracks that come back. Fixes made on the review screen are stored as
+"confirmed" and reused on every later run.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import threading
+import time
+import uuid
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Callable
+
+from . import sources, youtube
+from .models import Track
+
+MANIFEST = ".mixkeep.json"
+LEGACY_MANIFESTS = (".spotifytomp3.json",)  # read for folders made before the rename
+REMOVED_DIR = "Removed from playlist"
+_CLEANUP_SUFFIXES = {".part", ".webm", ".m4a", ".opus", ".ytdl", ".mp4"}
+
+
+@dataclass
+class TrackStatus:
+    index: int
+    label: str
+    source_id: str = ""
+    duration: float = 0.0
+    # queued | searching | downloading | converting | done | skipped | failed
+    state: str = "queued"
+    message: str = ""
+    filename: str | None = None
+    match: dict | None = None  # Candidate.to_dict() of the video in the MP3
+    confidence: str | None = None  # high | low | confirmed
+    reasons: list[str] = field(default_factory=list)
+    alternatives: list[dict] = field(default_factory=list)
+    busy: bool = False  # a replace/search is running for this track
+    new: bool = False  # added to the playlist since the last sync
+
+    @property
+    def key(self) -> str:
+        return self.source_id or self.label
+
+    @property
+    def needs_review(self) -> bool:
+        return self.state == "failed" or (
+            self.state in ("done", "skipped") and self.confidence == "low"
+        )
+
+
+@dataclass
+class SyncSummary:
+    first_run: bool = True
+    added: list[str] = field(default_factory=list)
+    removed: list[str] = field(default_factory=list)
+    restored: list[str] = field(default_factory=list)
+    renumbered: int = 0
+    removed_action: str = "moved"  # moved | deleted
+
+
+@dataclass
+class Job:
+    url: str
+    out_root: Path
+    bitrate: str = "192"
+    workers: int = 3
+    delete_removed: bool = False
+    id: str = field(default_factory=lambda: uuid.uuid4().hex[:12])
+    state: str = "starting"  # starting | running | finished | error
+    error: str | None = None
+    name: str = ""
+    owner: str = ""
+    kind: str = ""
+    service: str = ""
+    notes: list[str] = field(default_factory=list)
+    cover_url: str | None = None
+    folder: Path | None = None
+    album: str | None = None
+    tracks: list[TrackStatus] = field(default_factory=list)
+    source: dict[int, Track] = field(default_factory=dict)  # index -> Track
+    sync: SyncSummary = field(default_factory=SyncSummary)
+    created: float = field(default_factory=time.time)
+    _lock: threading.RLock = field(default_factory=threading.RLock, repr=False)
+
+    @property
+    def total(self) -> int:
+        return max(self.source) if self.source else 0
+
+    def track(self, index: int) -> TrackStatus | None:
+        return next((t for t in self.tracks if t.index == index), None)
+
+    def counts(self) -> dict[str, int]:
+        c = {"total": len(self.tracks), "done": 0, "skipped": 0, "failed": 0, "review": 0}
+        for t in self.tracks:
+            if t.state in c:
+                c[t.state] += 1
+            if t.needs_review:
+                c["review"] += 1
+        return c
+
+    def to_dict(self) -> dict:
+        with self._lock:
+            tracks = []
+            for t in self.tracks:
+                d = vars(t).copy()
+                d["needs_review"] = t.needs_review
+                tracks.append(d)
+            return {
+                "id": self.id,
+                "url": self.url,
+                "state": self.state,
+                "error": self.error,
+                "name": self.name,
+                "owner": self.owner,
+                "cover_url": self.cover_url,
+                "service": self.service,
+                "service_name": sources.SERVICE_NAMES.get(self.service, ""),
+                "notes": self.notes,
+                "folder": str(self.folder) if self.folder else None,
+                "counts": self.counts(),
+                "sync": vars(self.sync).copy(),
+                "tracks": tracks,
+            }
+
+
+Notify = Callable[[Job, "TrackStatus | None"], None]
+
+
+# --------------------------------------------------------------------------- manifest
+
+def _load_manifest(folder: Path) -> dict:
+    for name in (MANIFEST, *LEGACY_MANIFESTS):
+        try:
+            return json.loads((folder / name).read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+    return {}
+
+
+def _track_record(t: TrackStatus) -> dict:
+    return {
+        "label": t.label, "filename": t.filename if t.state != "failed" else None,
+        "failed": t.state == "failed", "match": t.match, "confidence": t.confidence,
+        "reasons": t.reasons, "alternatives": t.alternatives,
+    }
+
+
+def _save_manifest(job: Job, finished: bool = False) -> None:
+    with job._lock:
+        old = _load_manifest(job.folder)
+        current = {t.key: _track_record(t) for t in job.tracks if not t.message.startswith("Duplicate")}
+        # Keep records of removed tracks so a fix (and the moved file) can be reused
+        # if the track is added back later.
+        removed = {k: v for k, v in old.get("removed", {}).items() if k not in current}
+        for k, v in old.get("tracks", {}).items():
+            if k not in current:
+                removed[k] = v
+        data = {
+            "version": 2,
+            "source_url": job.url,
+            "name": job.name,
+            "owner": job.owner,
+            "kind": job.kind,
+            "service": job.service,
+            "cover_url": job.cover_url,
+            "bitrate": job.bitrate,
+            "last_synced": time.time() if finished else old.get("last_synced"),
+            "tracks": current,
+            "removed": removed,
+        }
+        tmp = job.folder / (MANIFEST + ".tmp")
+        tmp.write_text(json.dumps(data, indent=1, ensure_ascii=False), encoding="utf-8")
+        os.replace(tmp, job.folder / MANIFEST)
+        for name in LEGACY_MANIFESTS:
+            (job.folder / name).unlink(missing_ok=True)
+
+
+def library(out_root: Path) -> list[dict]:
+    """Every playlist previously converted into `out_root`, most recently synced first."""
+    items = []
+    if not out_root.is_dir():
+        return items
+    folders = {mf.parent for name in (MANIFEST, *LEGACY_MANIFESTS) for mf in out_root.glob(f"*/{name}")}
+    for folder in folders:
+        m = _load_manifest(folder)
+        if not m.get("source_url"):
+            continue
+        tracks = m.get("tracks", {}).values()
+        items.append({
+            "name": m.get("name") or folder.name,
+            "url": m["source_url"],
+            "kind": m.get("kind") or "",
+            "service_name": sources.SERVICE_NAMES.get(m.get("service") or "spotify", ""),
+            "owner": m.get("owner") or "",
+            "cover_url": m.get("cover_url"),
+            "folder": str(folder),
+            "last_synced": m.get("last_synced"),
+            "track_count": len(tracks),
+            "review_count": sum(1 for t in tracks if t.get("failed") or t.get("confidence") == "low"),
+        })
+    items.sort(key=lambda i: i["last_synced"] or 0, reverse=True)
+    return items
+
+
+# --------------------------------------------------------------------------- sync bookkeeping
+
+def _folder_for(job: Job, name: str) -> Path:
+    """The folder for this playlist, following it if the playlist was renamed at its source."""
+    want = job.out_root / youtube.safe_filename(name)
+    kind_id = sources.parse_url(job.url)
+    for item in library(job.out_root):
+        try:
+            same = sources.parse_url(item["url"]) == kind_id
+        except sources.SourceError:
+            continue
+        have = Path(item["folder"])
+        if same and have != want:
+            if want.exists():
+                return have  # name clash: keep using the old folder
+            os.replace(have, want)
+            old_m3u = want / (youtube.safe_filename(item["name"]) + ".m3u8")
+            old_m3u.unlink(missing_ok=True)
+            break
+    want.mkdir(parents=True, exist_ok=True)
+    return want
+
+
+def _reconcile(job: Job, manifest: dict) -> None:
+    """Bring files already on disk in line with the playlist's current contents and order."""
+    saved, removed_saved = manifest.get("tracks", {}), manifest.get("removed", {})
+    s = job.sync
+    s.first_run = not saved
+    s.removed_action = "deleted" if job.delete_removed else "moved"
+    current = {t.key: t for t in job.tracks}
+    removed_dir = job.folder / REMOVED_DIR
+
+    # 1. Tracks no longer in the playlist: move aside (or delete).
+    for key, rec in saved.items():
+        if key in current:
+            continue
+        s.removed.append(rec.get("label") or key)
+        f = job.folder / rec["filename"] if rec.get("filename") else None
+        if f and f.is_file():
+            if job.delete_removed:
+                f.unlink()
+            else:
+                removed_dir.mkdir(exist_ok=True)
+                os.replace(f, removed_dir / f.name)
+
+    # 2. Work out where each existing file should go now (positions may have shifted).
+    moves: list[tuple[Path, Path, int]] = []
+    for st in job.tracks:
+        if st.message.startswith("Duplicate"):
+            continue
+        track = job.source[st.index]
+        want = youtube.track_filename(track, job.total)
+        rec = saved.get(st.key)
+        if rec is None:
+            rec = removed_saved.get(st.key)
+            src = removed_dir / rec["filename"] if rec and rec.get("filename") else None
+            if src and src.is_file():
+                s.restored.append(st.label)
+                moves.append((src, job.folder / want, st.index))
+                continue
+            if not s.first_run:
+                st.new = True
+                s.added.append(st.label)
+            continue
+        have = rec.get("filename")
+        if have and have != want and (job.folder / have).is_file():
+            moves.append((job.folder / have, job.folder / want, st.index))
+
+    s.renumbered = sum(1 for src, _, _ in moves if src.parent == job.folder)
+    # Two-phase rename so swapping positions never overwrites another track's file.
+    staged = []
+    for i, (src, dst, index) in enumerate(moves):
+        tmp = job.folder / f".sync-{i}-{uuid.uuid4().hex[:6]}.mp3"
+        os.replace(src, tmp)
+        staged.append((tmp, dst, index))
+    for tmp, dst, index in staged:
+        if dst.exists():
+            dst.unlink()  # a stale file with the same name; the manifest's copy wins
+        os.replace(tmp, dst)
+        youtube.tag_mp3(dst, job.source[index], job.album, job.total)  # new track number
+    if removed_dir.is_dir() and not any(removed_dir.iterdir()):
+        removed_dir.rmdir()
+
+
+# --------------------------------------------------------------------------- main run
+
+def run(job: Job, on_update: Notify | None = None) -> Job:
+    notify = on_update or (lambda *_: None)
+    try:
+        coll = sources.fetch(job.url)
+    except Exception as e:  # noqa: BLE001 - report any failure to the user
+        job.state, job.error = "error", str(e)
+        notify(job, None)
+        return job
+
+    job.name, job.owner, job.cover_url = coll.name, coll.owner, coll.cover_url
+    job.kind, job.service, job.notes = coll.kind, coll.service, coll.notes
+    job.album = coll.name if coll.kind == "album" else None
+    try:
+        job.folder = _folder_for(job, coll.name)
+    except OSError as e:
+        job.state, job.error = "error", f"Couldn't prepare the output folder: {e}"
+        notify(job, None)
+        return job
+    job.source = {t.index: t for t in coll.tracks}
+    job.tracks = [
+        TrackStatus(index=t.index, label=t.label, source_id=t.source_id, duration=t.duration_s)
+        for t in coll.tracks
+    ]
+    first_pos: dict[str, int] = {}
+    for st in job.tracks:  # the same song twice in a playlist only needs one file
+        if st.key in first_pos:
+            st.state, st.message = "skipped", f"Duplicate of #{first_pos[st.key]}"
+        else:
+            first_pos[st.key] = st.index
+
+    manifest = _load_manifest(job.folder)
+    try:
+        _reconcile(job, manifest)
+    except OSError as e:
+        job.state, job.error = "error", f"Couldn't update existing files: {e}"
+        notify(job, None)
+        return job
+    saved = {**manifest.get("removed", {}), **manifest.get("tracks", {})}
+    job.state = "running"
+    notify(job, None)
+
+    def set_state(st: TrackStatus, state: str, message: str = "") -> None:
+        with job._lock:
+            st.state, st.message = state, message
+        notify(job, st)
+
+    def process(track: Track, st: TrackStatus) -> None:
+        if st.message.startswith("Duplicate"):
+            notify(job, st)
+            return
+        prev = saved.get(st.key) or {}
+        fname = youtube.track_filename(track, job.total)
+        dest = job.folder / fname
+        st.filename = fname
+
+        if dest.exists() and dest.stat().st_size > 0:
+            with job._lock:
+                if prev.get("match"):
+                    st.match, st.alternatives = prev["match"], prev.get("alternatives", [])
+                    st.confidence, st.reasons = prev.get("confidence"), prev.get("reasons", [])
+            set_state(st, "skipped", "Already downloaded")
+            return
+
+        try:
+            if track.video_id and not (prev.get("confidence") == "confirmed" and prev.get("match")):
+                # From a YouTube playlist: the video *is* the song, so there's nothing to match.
+                best = youtube.Candidate(track.video_id, track.video_title or track.title,
+                                         track.video_channel or "", track.duration_s or None, 100.0)
+                alts, confidence, reasons = [], "high", []
+            elif prev.get("confidence") == "confirmed" and prev.get("match"):
+                # The user picked this video on the review screen; don't second-guess it.
+                best = youtube.Candidate(**{k: prev["match"][k] for k in
+                                            ("id", "title", "channel", "duration", "score")})
+                alts, confidence, reasons = prev.get("alternatives", []), "confirmed", []
+            else:
+                set_state(st, "searching")
+                best, rest = youtube.find_match(track)
+                alts = [c.to_dict() for c in rest]
+                confidence, reasons = youtube.assess(track, best)
+            with job._lock:
+                st.match, st.alternatives = best.to_dict(), alts
+                st.confidence, st.reasons = confidence, reasons
+
+            set_state(st, "downloading")
+            youtube.download_mp3(best.url, dest, job.bitrate, _progress_hook(st, set_state))
+            youtube.tag_mp3(dest, track, job.album, job.total)
+            set_state(st, "done")
+        except youtube.NoMatchError as e:
+            with job._lock:
+                st.alternatives = [c.to_dict() for c in e.candidates]
+                st.match, st.confidence = None, None
+            set_state(st, "failed", str(e))
+        except Exception as e:  # noqa: BLE001
+            _cleanup_partials(job.folder, dest.stem)
+            set_state(st, "failed", _short_error(e))
+
+    with ThreadPoolExecutor(max_workers=max(1, job.workers)) as pool:
+        for track, st in zip(coll.tracks, job.tracks):
+            pool.submit(process, track, st)
+
+    _write_m3u(job)
+    _save_manifest(job, finished=True)
+    job.state = "finished"
+    notify(job, None)
+    return job
+
+
+# --------------------------------------------------------------------------- review actions
+
+def search_track(job: Job, index: int, query: str | None = None) -> list[dict]:
+    """Search YouTube again for one track (optionally with the user's own query)."""
+    track = job.source[index]
+    queries = [query.strip()] if query and query.strip() else None
+    cands = youtube.search_candidates(track, queries)[: youtube.ALTERNATIVES + 4]
+    return [c.to_dict() for c in cands]
+
+
+def claim_track(job: Job, index: int) -> bool:
+    """Mark a track busy before starting a background replace, so pollers never miss it."""
+    st = job.track(index)
+    with job._lock:
+        if st.busy:
+            return False
+        st.busy = True
+        return True
+
+
+def replace_track(job: Job, index: int, video_url: str, notify: Notify | None = None) -> None:
+    """Re-download one track from a user-chosen video and remember the choice.
+
+    Downloads to a temporary file first, so the old MP3 survives a failed download.
+    """
+    notify = notify or (lambda *_: None)
+    track, st = job.source[index], job.track(index)
+    video_id = youtube.parse_youtube_url(video_url)
+
+    with job._lock:
+        if not st.busy:  # callers may claim the track first via claim_track()
+            st.busy = True
+        prev_state = st.state
+
+    def set_state(state: str, message: str = "") -> None:
+        with job._lock:
+            st.state, st.message = state, message
+        notify(job, st)
+
+    fname = st.filename or youtube.track_filename(track, job.total)
+    dest = job.folder / fname
+    tmp = dest.with_name(dest.stem + ".replacing.mp3")
+    try:
+        set_state("downloading")
+        got = youtube.download_mp3(
+            f"https://www.youtube.com/watch?v={video_id}", tmp, job.bitrate,
+            _progress_hook(st, lambda _st, s, m="": set_state(s, m)),
+        )
+        youtube.tag_mp3(tmp, track, job.album, job.total)
+        os.replace(tmp, dest)
+        got.score = next((a["score"] for a in st.alternatives if a["id"] == video_id), got.score)
+        with job._lock:
+            old = st.match
+            st.alternatives = [a for a in st.alternatives if a["id"] != video_id]
+            if old and old["id"] != video_id:
+                st.alternatives.insert(0, old)
+            st.match, st.filename = got.to_dict(), fname
+            st.confidence, st.reasons = "confirmed", []
+            st.busy = False
+        set_state("done")
+    except Exception as e:  # noqa: BLE001
+        _cleanup_partials(job.folder, tmp.stem)
+        tmp.unlink(missing_ok=True)
+        with job._lock:
+            st.busy = False
+        # The old MP3 (if any) is untouched, so restore the previous state and say why.
+        prefix = "" if prev_state == "failed" else "Replacement failed: "
+        set_state(prev_state, prefix + _short_error(e))
+    finally:
+        _write_m3u(job)
+        _save_manifest(job)
+
+
+def confirm_track(job: Job, index: int) -> None:
+    """Mark the current pick as correct so it's no longer flagged and is reused later."""
+    st = job.track(index)
+    with job._lock:
+        if not st.match or st.state not in ("done", "skipped"):
+            raise RuntimeError("There's no downloaded match to confirm for this track.")
+        st.confidence, st.reasons = "confirmed", []
+    _save_manifest(job)
+
+
+# --------------------------------------------------------------------------- helpers
+
+def _progress_hook(st: TrackStatus, set_state):
+    def hook(d: dict) -> None:
+        if d.get("status") == "downloading":
+            total_b = d.get("total_bytes") or d.get("total_bytes_estimate")
+            pct = f"{100 * d.get('downloaded_bytes', 0) / total_b:.0f}%" if total_b else ""
+            set_state(st, "downloading", pct)
+        elif d.get("status") == "finished":
+            set_state(st, "converting")
+    return hook
+
+
+def _cleanup_partials(folder: Path, stem: str) -> None:
+    for leftover in folder.glob(f"{_glob_escape(stem)}.*"):
+        if leftover.suffix in _CLEANUP_SUFFIXES:
+            leftover.unlink(missing_ok=True)
+
+
+def _glob_escape(s: str) -> str:
+    return "".join(f"[{c}]" if c in "*?[" else c for c in s)
+
+
+def _write_m3u(job: Job) -> None:
+    with job._lock:
+        lines = ["#EXTM3U", f"#PLAYLIST:{job.name}"]
+        for st in job.tracks:
+            if st.state in ("done", "skipped") and st.filename:
+                lines.append(f"#EXTINF:{int(st.duration) or -1},{st.label}")
+                lines.append(st.filename)
+    (job.folder / (youtube.safe_filename(job.name) + ".m3u8")).write_text(
+        "\n".join(lines) + "\n", encoding="utf-8"
+    )
+
+
+def _short_error(e: Exception) -> str:
+    msg = str(e).replace("ERROR: ", "").strip()
+    return msg.splitlines()[0][:200] if msg else type(e).__name__

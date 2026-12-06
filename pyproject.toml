@@ -1,0 +1,39 @@
+[build-system]
+requires = ["setuptools>=69"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "mixkeep"
+dynamic = ["version"]
+description = "Keep your Spotify, Apple Music and YouTube playlists as tagged MP3s you own, and keep them in sync."
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+requires-python = ">=3.10"
+dependencies = [
+    "yt-dlp>=2025.1.1",
+    "flask>=3.0",
+    "mutagen>=1.47",
+    "requests>=2.31",
+]
+keywords = ["mp3", "playlist", "offline", "music", "yt-dlp", "sync"]
+classifiers = [
+    "Environment :: Console",
+    "Environment :: Web Environment",
+    "Intended Audience :: End Users/Desktop",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Topic :: Multimedia :: Sound/Audio",
+]
+
+[project.scripts]
+mixkeep = "mixkeep.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["mixkeep*"]
+
+[tool.setuptools.dynamic]
+version = { attr = "mixkeep.__version__" }
+
+[tool.setuptools.package-data]
+mixkeep = ["templates/*.html"]
