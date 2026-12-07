@@ -4,7 +4,8 @@ Uses Spotify's public embed page, which needs no API keys. The official Web
 API only returns playlist items for playlists the signed-in user owns, so it
 can't be used for arbitrary shared links.
 
-Limitation: the embed page returns at most 100 tracks.
+Limitation: the embed page returns at most 100 tracks. For longer playlists the
+user pastes the songs themselves (see tracklist.py).
 """
 
 from __future__ import annotations
@@ -17,6 +18,11 @@ import requests
 from .models import Collection, SourceError, Track
 
 EMBED_LIMIT = 100
+TRUNCATED_NOTE = (
+    "Spotify only shares the first 100 songs of a playlist through its link. To get every "
+    "song, open the playlist in the Spotify desktop app, click a song, press Ctrl+A (⌘A on "
+    "a Mac) and Ctrl+C (⌘C), then paste the songs into Mixkeep under the same playlist name."
+)
 
 _URL_RE = re.compile(
     r"(?:open\.spotify\.com/(?:intl-[a-z]{2}/)?(?:embed/)?|spotify:)"
@@ -36,6 +42,13 @@ _HEADERS = {
 
 SpotifyError = SourceError  # kept for older imports
 
+
+class RateLimited(SourceError):
+    def __init__(self, retry_after: float):
+        super().__init__("Spotify is asking us to slow down. Try again in a minute.")
+        self.retry_after = retry_after
+
+
 def parse_url(url: str) -> tuple[str, str]:
     m = _URL_RE.search(url.strip())
     if not m:
@@ -45,13 +58,19 @@ def parse_url(url: str) -> tuple[str, str]:
     return m.group(1), m.group(2)
 
 
-def fetch(url: str, timeout: float = 20) -> Collection:
+def fetch(url: str, timeout: float = 20, session: requests.Session | None = None) -> Collection:
     kind, sid = parse_url(url)
-    resp = requests.get(
+    resp = (session or requests).get(
         f"https://open.spotify.com/embed/{kind}/{sid}", headers=_HEADERS, timeout=timeout
     )
     if resp.status_code == 404:
         raise SpotifyError("Spotify says that link doesn't exist (is it private?).")
+    if resp.status_code == 429:
+        try:
+            wait = float(resp.headers.get("Retry-After", 5))
+        except ValueError:
+            wait = 5.0
+        raise RateLimited(wait)
     resp.raise_for_status()
     resp.encoding = "utf-8"  # pages omit the charset; requests would guess Latin-1
 
@@ -107,9 +126,9 @@ def fetch(url: str, timeout: float = 20) -> Collection:
         raise SpotifyError("No tracks found at that link.")
 
     notes = []
-    if kind == "playlist" and len(tracks) >= EMBED_LIMIT:
-        notes.append("Spotify only shares the first 100 songs of a playlist through its public "
-                     "page, so any beyond that aren't included.")
+    truncated = kind == "playlist" and len(raw_tracks) >= EMBED_LIMIT
+    if truncated:
+        notes.append(TRUNCATED_NOTE)
     return Collection(
         service="spotify",
         kind=kind,
@@ -118,4 +137,5 @@ def fetch(url: str, timeout: float = 20) -> Collection:
         cover_url=cover,
         tracks=tracks,
         notes=notes,
+        truncated=truncated,
     )

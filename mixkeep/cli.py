@@ -3,6 +3,8 @@
     mixkeep                     open the web UI in your browser
     mixkeep <link> [-o DIR]     convert a playlist, or update one converted before
     mixkeep --all [-o DIR]      update every playlist in DIR
+    mixkeep --songs FILE --name NAME
+                                convert pasted Spotify song links (playlists over 100 songs)
 """
 
 from __future__ import annotations
@@ -13,23 +15,30 @@ import sys
 import threading
 from pathlib import Path
 
-from . import __version__, converter
+from . import __version__, converter, tracklist
 
 DEFAULT_OUTPUT = os.environ.get("MIXKEEP_OUTPUT") or str(Path.home() / "Music" / "Mixkeep")
 
 _SYMBOL = {"done": "✓", "failed": "✗"}
 
 
-def _sync_one(url: str, args, out_root: Path) -> converter.Job:
+def _sync_one(url: str, args, out_root: Path, pasted: str | None = None) -> converter.Job:
     job = converter.Job(
         url=url, out_root=out_root, bitrate=args.bitrate, workers=args.jobs,
-        delete_removed=args.delete_removed,
+        delete_removed=args.delete_removed, pasted=pasted,
     )
+    shown_progress = [False]
     print_lock = threading.Lock()
 
     def on_update(job: converter.Job, st: converter.TrackStatus | None) -> None:
         with print_lock:
             if st is None:
+                if job.state == "starting" and job.progress and sys.stdout.isatty():
+                    print(f"\r{job.progress}", end="", flush=True)
+                    shown_progress[0] = True
+                elif job.state != "starting" and shown_progress[0]:
+                    print()
+                    shown_progress[0] = False
                 if job.state == "running":
                     _print_header(job)
                 return
@@ -59,6 +68,9 @@ def _print_header(job: converter.Job) -> None:
     print(f"{job.name} — {len(job.tracks)} tracks → {job.folder}")
     for note in job.notes:
         print(f"  note: {note}")
+    if job.truncated:
+        print("  Save the copied songs to a file (or pipe them in) and run:\n"
+              f"    mixkeep --songs songs.txt --name \"{job.name}\"")
     if not s.first_run and (s.added or s.removed or s.restored or s.renumbered):
         parts = [f"{len(s.added)} new"]
         if s.removed:
@@ -98,6 +110,12 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("url", nargs="?", help="Spotify, Apple Music or YouTube playlist, album or song link")
     p.add_argument("--all", action="store_true",
                    help="update every playlist previously converted into the output folder")
+    p.add_argument("--songs", metavar="FILE",
+                   help="text file of Spotify song links, for playlists over Spotify's 100-song "
+                        "link limit ('-' reads them from stdin, e.g. pbpaste | mixkeep --songs -). "
+                        "Copy them in the Spotify desktop app: select all songs, then copy")
+    p.add_argument("--name", help="playlist name for --songs (default: the file's name). "
+                                  "Use the same name again to update it")
     p.add_argument("-o", "--output", default=DEFAULT_OUTPUT,
                    help=f"output folder (default: {DEFAULT_OUTPUT}; or set MIXKEEP_OUTPUT)")
     p.add_argument("-b", "--bitrate", default="192", choices=["128", "192", "256", "320"])
@@ -112,8 +130,27 @@ def main(argv: list[str] | None = None) -> int:
     ui.add_argument("--no-browser", action="store_true", help="don't open a browser tab")
     args = p.parse_args(argv)
     out_root = Path(args.output).expanduser()
-    if args.url and args.all:
-        p.error("give a playlist link or --all, not both")
+    if sum(map(bool, (args.url, args.all, args.songs))) > 1:
+        p.error("give one of: a playlist link, --songs FILE, or --all")
+    if args.name and not args.songs:
+        p.error("--name goes with --songs")
+    if args.songs:
+        if args.songs == "-":
+            if not args.name:
+                p.error("--name is required when reading songs from stdin")
+            text = sys.stdin.read()
+        else:
+            try:
+                text = Path(args.songs).expanduser().read_text(encoding="utf-8", errors="replace")
+            except OSError as e:
+                p.error(f"can't read {args.songs}: {e.strerror or e}")
+        name = args.name or Path(args.songs).stem
+        try:
+            url = tracklist.make_url(name)
+        except tracklist.SourceError as e:
+            p.error(str(e))
+        job = _sync_one(url, args, out_root, pasted=text)
+        return 1 if job.state == "error" else (2 if job.counts()["failed"] else 0)
     if not args.url and not args.all:
         from . import web  # imported here so the CLI doesn't need Flask loaded
         web.serve(out_root, port=args.port, open_browser=not args.no_browser)

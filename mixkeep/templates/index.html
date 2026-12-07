@@ -114,6 +114,17 @@
   .where { margin-top: 6px; font-size: 13px; color: var(--muted); display: flex; gap: 6px; flex-wrap: wrap; align-items: baseline; }
   .where code { font: 12px ui-monospace, SFMono-Regular, Menlo, monospace; color: var(--ink); overflow-wrap: anywhere; }
   .linkbtn { background: none; border: 0; padding: 0; color: var(--accent); font: inherit; font-weight: 500; cursor: pointer; text-decoration: underline; }
+  .paste { margin-top: 14px; padding: 16px 18px; background: var(--panel); border: 1px solid var(--line); border-radius: 14px; }
+  .paste[hidden] { display: none; }
+  .paste h2 { font-size: 15px; margin: 0 0 6px; }
+  .paste ol.steps { list-style: decimal; margin: 0 0 12px; padding-left: 20px; color: var(--muted); font-size: 13px; }
+  .paste ol.steps li { border: 0; }
+  .paste kbd { font: 12px ui-monospace, SFMono-Regular, Menlo, monospace; border: 1px solid var(--line); border-radius: 4px; padding: 0 4px; background: var(--sunk); }
+  .paste textarea { width: 100%; min-height: 120px; margin-top: 8px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px;
+                    background: var(--panel); color: var(--ink); font: 12px ui-monospace, SFMono-Regular, Menlo, monospace; resize: vertical; }
+  .paste .row2 { display: flex; gap: 8px; align-items: center; margin-top: 8px; flex-wrap: wrap; }
+  .paste .row2 .meta { flex: 1; }
+  .note button { margin-left: 8px; }
   footer { margin-top: 36px; color: var(--muted); font-size: 12px; }
 </style>
 </head>
@@ -134,6 +145,22 @@
   </form>
   <label class="opts"><input type="checkbox" id="delRemoved">
     <span>When songs are removed from a playlist, delete their MP3s on the next sync. (Otherwise they're moved to a “Removed from playlist” folder.)</span></label>
+  <button class="linkbtn" id="pasteToggle" type="button" style="margin-top:8px;font-size:13px">Spotify playlist over 100 songs? Paste its songs instead</button>
+  <section class="paste" id="paste" hidden aria-labelledby="pasteTitle">
+    <h2 id="pasteTitle">Paste a playlist's songs</h2>
+    <ol class="steps">
+      <li>Spotify links only give the first 100 songs of a playlist. Open the playlist in the <b>Spotify desktop app</b> instead.</li>
+      <li>Click any song, press <kbd>Ctrl</kbd>+<kbd>A</kbd> (<kbd>⌘</kbd><kbd>A</kbd> on a Mac) to select them all, then <kbd>Ctrl</kbd>+<kbd>C</kbd> (<kbd>⌘</kbd><kbd>C</kbd>).</li>
+      <li>Paste below. To update the playlist later, paste its songs again under the same name.</li>
+    </ol>
+    <input type="text" id="pasteName" placeholder="Playlist name" aria-label="Playlist name" maxlength="200">
+    <textarea id="pasteText" placeholder="https://open.spotify.com/track/…" aria-label="Song links" spellcheck="false"></textarea>
+    <div class="row2">
+      <span class="meta" id="pasteCount"></span>
+      <button class="secondary" id="pasteCancel" type="button">Cancel</button>
+      <button id="pasteGo" type="button">Convert songs</button>
+    </div>
+  </section>
   <div class="where" id="where" hidden>
     <span>Saving to <code id="outDir"></code></span>
     <button class="linkbtn" id="openOut" type="button">Open</button>
@@ -206,12 +233,13 @@ async function api(path, body) {
 
 let onJobDone = null;  // resolves the current startJob() promise when its job finishes
 
-async function startJob(url) {
+async function startJob(url, extra = {}) {
   $("err").textContent = "";
-  $("go").disabled = true;
+  $("go").disabled = true; $("pasteGo").disabled = true;
   try {
-    const data = await api("/api/jobs", { url, bitrate: $("bitrate").value, delete_removed: $("delRemoved").checked });
+    const data = await api("/api/jobs", { url, bitrate: $("bitrate").value, delete_removed: $("delRemoved").checked, ...extra });
     jobId = data.id; job = null; openIdx = null; setFilter("all");
+    if (extra.songs != null) { closePaste(); $("pasteText").value = ""; $("pasteCount").textContent = ""; }
     rows.clear();
     $("card").hidden = false; $("actions").hidden = true; $("note").hidden = true; $("summary").hidden = true;
     $("name").textContent = "Reading playlist…"; $("meta").textContent = ""; $("list").innerHTML = "";
@@ -220,11 +248,32 @@ async function startJob(url) {
     startPolling();
     return done;
   } catch (err) {
-    $("err").textContent = err.message; $("go").disabled = false;
+    $("err").textContent = err.message; $("go").disabled = false; $("pasteGo").disabled = false;
   }
 }
 
 $("form").addEventListener("submit", (e) => { e.preventDefault(); startJob($("url").value); });
+
+// ---------------------------------------------------------------- pasted songs (playlists over 100)
+const SONG_RE = /(?:open\.spotify\.com\/(?:intl-[a-z]{2}\/)?(?:track|local)\/|spotify:(?:track|local):)/g;
+function openPaste(name) {
+  $("paste").hidden = false; $("pasteToggle").hidden = true;
+  if (name != null) $("pasteName").value = name;
+  $("paste").scrollIntoView({ block: "nearest", behavior: "smooth" });
+  ($("pasteName").value ? $("pasteText") : $("pasteName")).focus();
+}
+function closePaste() { $("paste").hidden = true; $("pasteToggle").hidden = false; }
+$("pasteToggle").addEventListener("click", () => openPaste());
+$("pasteCancel").addEventListener("click", closePaste);
+$("pasteText").addEventListener("input", () => {
+  const n = ($("pasteText").value.match(SONG_RE) || []).length;
+  $("pasteCount").textContent = $("pasteText").value.trim() ? `${n} song${n === 1 ? "" : "s"} found` : "";
+});
+$("pasteGo").addEventListener("click", async () => {
+  const name = $("pasteName").value.trim(), songs = $("pasteText").value;
+  if (!name) { $("err").textContent = "Give the playlist a name."; $("pasteName").focus(); return; }
+  await startJob("", { name, songs });
+});
 
 // ---------------------------------------------------------------- library
 const ago = (t) => {
@@ -248,8 +297,13 @@ async function loadLibrary() {
       h("div", { class: "nm", title: it.name }, it.name),
       h("div", { class: "meta" }, `${it.service_name} · ${it.track_count} song${it.track_count === 1 ? "" : "s"} · ${ago(it.last_synced)}`,
         it.review_count ? h("span", { class: "warn" }, ` · ${it.review_count} need review`) : null)),
-    h("button", { class: "secondary small", disabled: syncingAll || !!it.running_job,
-                  onclick: () => startJob(it.url) }, it.running_job ? "Syncing…" : "Sync"))));
+    h("div", { class: "inline" },
+      it.pasted ? h("button", { class: "secondary small", disabled: syncingAll || !!it.running_job,
+                                title: "Paste this playlist's songs again to pick up changes",
+                                onclick: () => openPaste(it.name) }, "Paste update") : null,
+      h("button", { class: "secondary small", disabled: syncingAll || !!it.running_job,
+                    title: it.pasted ? "Re-check the songs from the last paste" : null,
+                    onclick: () => startJob(it.url) }, it.running_job ? "Syncing…" : "Sync")))));
   return items;
 }
 
@@ -308,7 +362,7 @@ async function poll() {
   const wasRunning = !job || job.state !== "finished";
   job = j;
   if (j.state === "error") {
-    clearInterval(timer); $("go").disabled = false;
+    clearInterval(timer); $("go").disabled = false; $("pasteGo").disabled = false;
     $("card").hidden = true; $("err").textContent = j.error;
     if (onJobDone) { onJobDone(null); onJobDone = null; }
     return;
@@ -317,9 +371,13 @@ async function poll() {
   $("cover").hidden = !j.cover_url;
   if (j.cover_url && !$("cover").src) $("cover").src = j.cover_url;
   $("note").hidden = !j.notes.length;
-  $("note").textContent = j.notes.join(" ");
+  if ($("note").dataset.sig !== j.notes.join(" ") + j.truncated) {
+    $("note").dataset.sig = j.notes.join(" ") + j.truncated;
+    $("note").replaceChildren(j.notes.join(" "),
+      j.truncated ? h("button", { class: "small", onclick: () => openPaste(j.name) }, "Paste all songs") : "");
+  }
   const c = j.counts, finished = c.done + c.skipped + c.failed;
-  let meta = c.total ? `${j.owner ? j.owner + " · " : ""}${finished} of ${c.total} tracks` : "";
+  let meta = c.total ? `${j.owner ? j.owner + " · " : ""}${finished} of ${c.total} tracks` : (j.progress || "");
   if (j.state === "finished") meta += ` · saved to ${j.folder}`;
   $("meta").textContent = meta;
   $("bar").style.width = c.total ? `${100 * finished / c.total}%` : "0";
@@ -328,7 +386,7 @@ async function poll() {
 
   if (j.state === "running" || j.state === "finished") renderSummary(j);
   if (j.state === "finished") {
-    $("go").disabled = false; $("actions").hidden = false;
+    $("go").disabled = false; $("pasteGo").disabled = false; $("actions").hidden = false;
     if (wasRunning && c.review) setFilter("review");
     if (wasRunning) { loadLibrary(); if (onJobDone) { onJobDone(j); onJobDone = null; } }
     if (!j.tracks.some((t) => t.busy)) clearInterval(timer);

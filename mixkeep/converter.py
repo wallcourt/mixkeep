@@ -20,7 +20,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable
 
-from . import sources, youtube
+from . import sources, tracklist, youtube
 from .models import Track
 
 MANIFEST = ".mixkeep.json"
@@ -74,6 +74,7 @@ class Job:
     bitrate: str = "192"
     workers: int = 3
     delete_removed: bool = False
+    pasted: str | None = None  # song links pasted for a playlist over Spotify's 100-song limit
     id: str = field(default_factory=lambda: uuid.uuid4().hex[:12])
     state: str = "starting"  # starting | running | finished | error
     error: str | None = None
@@ -82,6 +83,8 @@ class Job:
     kind: str = ""
     service: str = ""
     notes: list[str] = field(default_factory=list)
+    truncated: bool = False
+    progress: str = ""  # what's happening before tracks start, e.g. reading pasted songs
     cover_url: str | None = None
     folder: Path | None = None
     album: str | None = None
@@ -125,6 +128,9 @@ class Job:
                 "service": self.service,
                 "service_name": sources.SERVICE_NAMES.get(self.service, ""),
                 "notes": self.notes,
+                "truncated": self.truncated,
+                "pasted": tracklist.is_list_url(self.url),
+                "progress": self.progress,
                 "folder": str(self.folder) if self.folder else None,
                 "counts": self.counts(),
                 "sync": vars(self.sync).copy(),
@@ -198,6 +204,7 @@ def library(out_root: Path) -> list[dict]:
         items.append({
             "name": m.get("name") or folder.name,
             "url": m["source_url"],
+            "pasted": tracklist.is_list_url(m["source_url"]),
             "kind": m.get("kind") or "",
             "service_name": sources.SERVICE_NAMES.get(m.get("service") or "spotify", ""),
             "owner": m.get("owner") or "",
@@ -297,17 +304,43 @@ def _reconcile(job: Job, manifest: dict) -> None:
 
 # --------------------------------------------------------------------------- main run
 
+def _fetch(job: Job, notify: Notify):
+    """The playlist's current contents: from its link, or from pasted / saved song links."""
+    if not tracklist.is_list_url(job.url):
+        return sources.fetch(job.url)
+    name = tracklist.name_from_url(job.url)
+    job.name = name
+    saved = tracklist.load(job.out_root / youtube.safe_filename(name))
+    if job.pasted is None:
+        if not saved:
+            raise sources.SourceError(
+                f"Mixkeep has no saved song list for “{name}”. Paste its songs again.")
+        return tracklist.from_saved(saved, name)
+
+    def progress(done: int, total: int, waiting: float = 0.0) -> None:
+        text = f"Reading songs from Spotify: {done} of {total}" if total else ""
+        if total and waiting:
+            text += f" (Spotify asked Mixkeep to slow down, waiting {waiting:.0f}s)"
+        if text != job.progress:
+            job.progress = text
+            notify(job, None)
+
+    return tracklist.resolve(job.pasted, name, tracklist.cache_from(saved), progress)
+
+
 def run(job: Job, on_update: Notify | None = None) -> Job:
     notify = on_update or (lambda *_: None)
     try:
-        coll = sources.fetch(job.url)
+        coll = _fetch(job, notify)
     except Exception as e:  # noqa: BLE001 - report any failure to the user
         job.state, job.error = "error", str(e)
         notify(job, None)
         return job
+    job.progress = ""
 
     job.name, job.owner, job.cover_url = coll.name, coll.owner, coll.cover_url
     job.kind, job.service, job.notes = coll.kind, coll.service, coll.notes
+    job.truncated = coll.truncated
     job.album = coll.name if coll.kind == "album" else None
     try:
         job.folder = _folder_for(job, coll.name)
@@ -328,6 +361,23 @@ def run(job: Job, on_update: Notify | None = None) -> Job:
             first_pos[st.key] = st.index
 
     manifest = _load_manifest(job.folder)
+    old_source = manifest.get("source_url") or ""
+    if tracklist.is_list_url(old_source) and not tracklist.is_list_url(job.url):
+        # Syncing the link would drop every song past the first 100.
+        job.state = "error"
+        job.error = (f"“{job.name}” was saved from pasted songs, because its link only gives the "
+                     "first 100. To update it, paste its songs again under the same name.")
+        notify(job, None)
+        return job
+    if tracklist.is_list_url(job.url):
+        if not job.cover_url:
+            job.cover_url = manifest.get("cover_url")  # keep the artwork from an earlier link sync
+        try:
+            tracklist.save(job.folder, coll)
+        except OSError as e:
+            job.state, job.error = "error", f"Couldn't save the song list: {e}"
+            notify(job, None)
+            return job
     try:
         _reconcile(job, manifest)
     except OSError as e:

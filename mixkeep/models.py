@@ -39,3 +39,4 @@ class Collection:
     cover_url: str | None
     tracks: list[Track] = field(default_factory=list)
     notes: list[str] = field(default_factory=list)  # warnings to show, e.g. a truncated list
+    truncated: bool = False  # the service cut the list short (Spotify links stop at 100 songs)

@@ -41,6 +41,7 @@ Prefer the terminal?
 ```bash
 mixkeep "https://open.spotify.com/playlist/…"      # convert, or update if converted before
 mixkeep --all                                       # update every playlist you've converted
+pbpaste | mixkeep --songs - --name "Road Trip"      # Spotify playlist over 100 songs (see below)
 mixkeep --help                                      # options: output folder, bitrate, parallel downloads…
 ```
 
@@ -50,11 +51,21 @@ Set `MIXKEEP_OUTPUT` (or pass `-o`) to save somewhere other than `~/Music/Mixkee
 
 | Service | Playlists | Albums | Songs |
 |---|---|---|---|
-| Spotify | ✓ (first 100 songs) | ✓ | ✓ |
+| Spotify | ✓ (links: first 100 songs; [paste the songs](#spotify-playlists-over-100-songs) for more) | ✓ | ✓ |
 | Apple Music | ✓ | ✓ | ✓ (`/song/…` or `album/…?i=…`) |
 | YouTube / YouTube Music | ✓ (no limit) | ✓ (YouTube Music albums) | ✓ (single video) |
 
 Playlists must be public (shared by link). For YouTube links, the videos are used exactly as listed. Artist and title tags are worked out from the video titles, which handles common formats like "Artist - Song (Official Video)" and "Song - Artist". Unusual titles can come out wrong. Private and deleted videos are skipped, with a note.
+
+## Spotify playlists over 100 songs
+
+A Spotify playlist link only gives Mixkeep the first 100 songs. To get them all, copy the songs themselves:
+
+1. Open the playlist in the **Spotify desktop app**, click any song, and press <kbd>Ctrl</kbd>+<kbd>A</kbd> (<kbd>⌘</kbd><kbd>A</kbd> on a Mac) to select every song.
+2. Press <kbd>Ctrl</kbd>+<kbd>C</kbd> (<kbd>⌘</kbd><kbd>C</kbd>). This copies a link to each song.
+3. In Mixkeep, click **Spotify playlist over 100 songs? Paste its songs instead**, give the playlist a name, paste, and convert. In the terminal: save the links to a file and run `mixkeep --songs songs.txt --name "Road Trip"`, or on a Mac `pbpaste | mixkeep --songs - --name "Road Trip"`.
+
+Each song is read from its own public Spotify page (about 500 songs in half a minute), so no account or API keys are needed. To update the playlist, paste its songs again under the same name: only new songs are downloaded. **Sync** re-checks the last pasted list without asking Spotify again. If you first converted the playlist from its link, paste under the same name and the songs you already have are reused.
 
 ## Reviewing matches
 
@@ -87,7 +98,7 @@ The web page lists everything you've converted under **Your playlists**, with **
 
 ## Limitations
 
-- **Spotify playlists stop at 100 songs.** That's all Spotify shares publicly, and Mixkeep warns when a playlist hits the limit. Apple Music may cut off very long playlists too; Mixkeep checks the song count Apple reports and warns if any are missing.
+- **Spotify playlist links stop at 100 songs.** That's all Spotify shares publicly. Mixkeep warns when a playlist hits the limit and you can [paste the songs](#spotify-playlists-over-100-songs) instead, but a pasted playlist only updates when you paste it again. Apple Music may cut off very long playlists too; Mixkeep checks the song count Apple reports and warns if any are missing.
 - **Private playlists can't be read.**
 - **Matching is good but not perfect.** In testing it matched 50 of 50 songs on a current Top Hits playlist (both Spotify and Apple Music) and 13 of 13 on a full album. Obscure songs can still pick the wrong upload, and not every wrong pick gets flagged. Every song links to its video so you can spot-check.
 - **Sound quality is capped by YouTube** (roughly 128–160 kbps). Choosing 320 kbps makes bigger files, not better-sounding ones.
@@ -107,7 +118,7 @@ python3 -m venv .venv
 
 | Step | Module | Notes |
 |---|---|---|
-| Read the track list | `mixkeep/sources.py` → `spotify.py`, `applemusic.py`, `ytplaylist.py` | Recognises the link and reads it without API keys. Spotify: the public embed page (its official API only returns playlists the signed-in user owns). Apple Music: JSON embedded in the public page. YouTube: yt-dlp. |
+| Read the track list | `mixkeep/sources.py` → `spotify.py`, `applemusic.py`, `ytplaylist.py`, `tracklist.py` (pasted Spotify songs) | Recognises the link and reads it without API keys. Spotify: the public embed page (its official API only returns playlists the signed-in user owns). Apple Music: JSON embedded in the public page. YouTube: yt-dlp. |
 | Find the song on YouTube | `mixkeep/youtube.py` | Scores up to 8 search results on duration (the strongest signal), channel, title and artist words, with penalties for live, cover, remix, sped-up and alternate-edition uploads. Tries other search wordings when YouTube returns nothing. |
 | Download and convert | `mixkeep/youtube.py` | yt-dlp best audio → ffmpeg → MP3, then ID3 tags with mutagen. |
 | Sync | `mixkeep/converter.py` | Compares the playlist with the folder's `.mixkeep.json` (songs are tracked by the service's ID, not the file name), renames and moves files, then downloads what's missing, 3 at a time. Shared by the terminal and web versions. |

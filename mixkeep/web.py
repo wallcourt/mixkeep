@@ -12,7 +12,7 @@ from pathlib import Path
 
 from flask import Flask, abort, jsonify, render_template, request, send_file
 
-from . import converter, sources, youtube
+from . import converter, sources, tracklist, youtube
 
 OUT_ROOT = Path.home() / "Music" / "Mixkeep"  # replaced by serve() / start_in_thread()
 DESKTOP = False  # True inside the desktop app: no browser downloads, folder picker available
@@ -63,7 +63,12 @@ def reveal_output():
 def create_job():
     data = request.get_json(silent=True) or {}
     url = (data.get("url") or "").strip()
+    pasted = data.get("songs")
     try:
+        if pasted is not None:  # song links pasted for a playlist over Spotify's 100-song limit
+            pasted = str(pasted)[:2_000_000]
+            tracklist.parse_text(pasted)  # report "no songs found" now, not after the job starts
+            url = tracklist.make_url(data.get("name") or "")
         target = sources.parse_url(url)
     except sources.SourceError as e:
         return jsonify(error=str(e)), 400
@@ -76,7 +81,7 @@ def create_job():
         for other in jobs.values():
             if other.state in ("starting", "running") and sources.parse_url(other.url) == target:
                 return jsonify(id=other.id, already_running=True), 200
-        job = converter.Job(url=url, out_root=OUT_ROOT, bitrate=bitrate,
+        job = converter.Job(url=url, out_root=OUT_ROOT, bitrate=bitrate, pasted=pasted,
                             delete_removed=bool(data.get("delete_removed")))
         jobs[job.id] = job
     threading.Thread(target=converter.run, args=(job,), daemon=True).start()
