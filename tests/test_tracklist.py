@@ -183,6 +183,7 @@ class PastedSyncTest(unittest.TestCase):
         job = self.run_job(tracklist.make_url("big mix"), pasted("ABC"))
         self.assertEqual(job.state, "finished", job.error)
         self.assertEqual(self.downloads, ["03 - Artist C - Song C.mp3"])  # A and B reused
+        self.assertEqual((job.name, job.folder.name), ("Big Mix", "Big Mix"))  # not a "big mix" copy
         self.assertEqual(job.cover_url, "http://cover")
         self.assertEqual(len(converter.library(self.root)), 1)
 

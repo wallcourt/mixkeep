@@ -309,6 +309,16 @@ def _fetch(job: Job, notify: Notify):
     if not tracklist.is_list_url(job.url):
         return sources.fetch(job.url)
     name = tracklist.name_from_url(job.url)
+    # Names that differ only in capitals are the same playlist (and the same folder on Mac and
+    # Windows); reuse the existing folder's name so Linux doesn't make a second one.
+    want = youtube.safe_filename(name).casefold()
+    if job.out_root.is_dir():
+        for folder in sorted(job.out_root.iterdir()):
+            if folder.is_dir() and folder.name.casefold() == want:
+                name = _load_manifest(folder).get("name") or folder.name
+                if youtube.safe_filename(name).casefold() != want:
+                    name = folder.name
+                break
     job.name = name
     saved = tracklist.load(job.out_root / youtube.safe_filename(name))
     if job.pasted is None:
