@@ -43,8 +43,9 @@ def parse_url(url: str) -> tuple[str, str] | None:
     if (u.hostname or "").lower() not in _HOSTS:
         return None
     q = parse_qs(u.query)
-    if q.get("list") and _LIST_RE.match(q["list"][0]):
-        return "playlist", q["list"][0]
+    lid = (q.get("list") or [""])[0]
+    if _LIST_RE.match(lid) and not (_is_personal(lid) and q.get("v")):
+        return "playlist", lid
     if u.hostname == "youtu.be":
         vid = u.path.lstrip("/").split("/")[0]
     elif u.path.startswith(("/shorts/", "/live/", "/embed/")):
@@ -52,6 +53,14 @@ def parse_url(url: str) -> tuple[str, str] | None:
     else:
         vid = (q.get("v") or [""])[0]
     return ("video", vid) if _ID_RE.match(vid) else None
+
+
+def _is_personal(list_id: str) -> bool:
+    """A Mix ("RD…", made up for each viewer), Watch later or Liked videos: nobody else can read it.
+
+    YouTube Music's own "RDCLAK…" playlists are ordinary public ones.
+    """
+    return (list_id.startswith("RD") and not list_id.startswith("RDCLAK")) or list_id in ("WL", "LL")
 
 
 def _norm(s: str) -> str:
@@ -144,6 +153,10 @@ def fetch(url: str, timeout: float = 30) -> Collection:
             info = ydl.extract_info(target, download=False)
     except yt_dlp.utils.DownloadError as e:
         msg = str(e).replace("ERROR: ", "")
+        if kind == "playlist" and _is_personal(yid):
+            raise SourceError("That's a YouTube Mix (or your own Watch later / Liked list), which only "
+                              "you can see, so Mixkeep can't read it. Paste a song's link or a "
+                              "regular playlist instead.") from e
         raise SourceError(f"YouTube couldn't open that link: {msg.splitlines()[0][:200]}") from e
 
     if kind == "video":

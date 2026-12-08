@@ -19,6 +19,10 @@ class ParseUrlTest(unittest.TestCase):
             "https://www.youtube.com/playlist?list=PLFgquLnL59alCl_2TQvOiD5Vgm1hCaGSI": ("youtube", "playlist", "PLFgquLnL59alCl_2TQvOiD5Vgm1hCaGSI"),
             "https://music.youtube.com/playlist?list=OLAK5uy_kVZXkx0iK0V8aLy2uBPVzdHLZ9sP2KJr4": ("youtube", "playlist", "OLAK5uy_kVZXkx0iK0V8aLy2uBPVzdHLZ9sP2KJr4"),
             "https://www.youtube.com/watch?v=dQw4w9WgXcQ&list=PLFgquLnL59alCl_2TQvOiD5Vgm1hCaGSI": ("youtube", "playlist", "PLFgquLnL59alCl_2TQvOiD5Vgm1hCaGSI"),
+            # A Mix (made up for each viewer, unreadable): download the song that was playing.
+            "https://www.youtube.com/watch?v=FolGD3-Ghal&list=RDFolGD3-Ghal&start_radio=1": ("youtube", "video", "FolGD3-Ghal"),
+            "https://www.youtube.com/watch?v=dQw4w9WgXcQ&list=WL&index=3": ("youtube", "video", "dQw4w9WgXcQ"),
+            "https://music.youtube.com/playlist?list=RDCLAK5uy_kmPRjHDECIcuVwnKsx2Ng7fyNgFKWNJFs": ("youtube", "playlist", "RDCLAK5uy_kmPRjHDECIcuVwnKsx2Ng7fyNgFKWNJFs"),
             "https://youtu.be/dQw4w9WgXcQ?si=x": ("youtube", "video", "dQw4w9WgXcQ"),
             "https://music.youtube.com/watch?v=dQw4w9WgXcQ": ("youtube", "video", "dQw4w9WgXcQ"),
         }
