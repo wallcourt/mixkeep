@@ -43,6 +43,21 @@ _HARMLESS_QUALIFIERS = {
 _BRACKETS_RE = re.compile(r"[(\[](.*?)[)\]]")
 
 
+class Blocked(Exception):
+    """YouTube is refusing this network for now ("Sign in to confirm you're not a bot", 429)."""
+
+
+BLOCKED_MESSAGE = ("YouTube is temporarily blocking downloads from this network "
+                   "(it asked to “confirm you’re not a bot”)")
+
+_BLOCKED_RE = re.compile(r"not a bot|HTTP Error 429|Too Many Requests|rate.?limited",
+                         re.IGNORECASE)
+
+
+def is_blocked(e: BaseException) -> bool:
+    return isinstance(e, Blocked) or bool(_BLOCKED_RE.search(str(e)))
+
+
 class NoMatchError(Exception):
     def __init__(self, message: str, candidates: list["Candidate"]):
         super().__init__(message)
@@ -133,8 +148,13 @@ def _score(track: Track, entry: dict) -> float:
 
 def _search(query: str) -> list[dict]:
     opts = ydl_opts(extract_flat="in_playlist", skip_download=True)
-    with yt_dlp.YoutubeDL(opts) as ydl:
-        result = ydl.extract_info(f"ytsearch{SEARCH_RESULTS}:{query}", download=False)
+    try:
+        with yt_dlp.YoutubeDL(opts) as ydl:
+            result = ydl.extract_info(f"ytsearch{SEARCH_RESULTS}:{query}", download=False)
+    except yt_dlp.utils.DownloadError as e:
+        if is_blocked(e):
+            raise Blocked(str(e)) from e
+        raise
     return [e for e in (result.get("entries") or []) if e and e.get("id")]
 
 
@@ -244,8 +264,13 @@ def download_mp3(
     })
     if progress_hook:
         opts["progress_hooks"] = [progress_hook]
-    with yt_dlp.YoutubeDL(opts) as ydl:
-        info = ydl.extract_info(url, download=True)
+    try:
+        with yt_dlp.YoutubeDL(opts) as ydl:
+            info = ydl.extract_info(url, download=True)
+    except yt_dlp.utils.DownloadError as e:
+        if is_blocked(e):
+            raise Blocked(str(e)) from e
+        raise
     if not dest.exists():
         raise RuntimeError("Conversion finished but the MP3 file is missing.")
     return Candidate.from_entry(info)

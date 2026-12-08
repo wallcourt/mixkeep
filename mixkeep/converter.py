@@ -420,48 +420,149 @@ def run(job: Job, on_update: Notify | None = None) -> Job:
             set_state(st, "skipped", "Already downloaded")
             return
 
+        found = None  # (best, alts, confidence, reasons), kept if only the download is retried
+        while True:
+            if not gate.wait(lambda left: _show_block_wait(job, notify, left)):
+                set_state(st, "failed", STOPPED_MESSAGE)
+                return
+            try:
+                found = found or _choose_video(track, prev, lambda: set_state(st, "searching"))
+                best, alts, confidence, reasons = found
+                with job._lock:
+                    st.match, st.alternatives = best.to_dict(), alts
+                    st.confidence, st.reasons = confidence, reasons
+                set_state(st, "downloading")
+                youtube.download_mp3(best.url, dest, job.bitrate, _progress_hook(st, set_state))
+            except youtube.Blocked:
+                _cleanup_partials(job.folder, dest.stem)
+                if gate.blocked():
+                    _stopped_note(job)
+                set_state(st, "queued", "Waiting for YouTube")
+                continue
+            except youtube.NoMatchError as e:
+                with job._lock:
+                    st.alternatives = [c.to_dict() for c in e.candidates]
+                    st.match, st.confidence = None, None
+                set_state(st, "failed", str(e))
+                return
+            except Exception as e:  # noqa: BLE001
+                _cleanup_partials(job.folder, dest.stem)
+                set_state(st, "failed", _short_error(e))
+                return
+            break
+        gate.ok(lambda: _show_block_wait(job, notify, 0))
         try:
-            if track.video_id and not (prev.get("confidence") == "confirmed" and prev.get("match")):
-                # From a YouTube playlist: the video *is* the song, so there's nothing to match.
-                best = youtube.Candidate(track.video_id, track.video_title or track.title,
-                                         track.video_channel or "", track.duration_s or None, 100.0)
-                alts, confidence, reasons = [], "high", []
-            elif prev.get("confidence") == "confirmed" and prev.get("match"):
-                # The user picked this video on the review screen; don't second-guess it.
-                best = youtube.Candidate(**{k: prev["match"][k] for k in
-                                            ("id", "title", "channel", "duration", "score")})
-                alts, confidence, reasons = prev.get("alternatives", []), "confirmed", []
-            else:
-                set_state(st, "searching")
-                best, rest = youtube.find_match(track)
-                alts = [c.to_dict() for c in rest]
-                confidence, reasons = youtube.assess(track, best)
-            with job._lock:
-                st.match, st.alternatives = best.to_dict(), alts
-                st.confidence, st.reasons = confidence, reasons
-
-            set_state(st, "downloading")
-            youtube.download_mp3(best.url, dest, job.bitrate, _progress_hook(st, set_state))
             youtube.tag_mp3(dest, track, job.album, job.total)
             set_state(st, "done")
-        except youtube.NoMatchError as e:
-            with job._lock:
-                st.alternatives = [c.to_dict() for c in e.candidates]
-                st.match, st.confidence = None, None
-            set_state(st, "failed", str(e))
         except Exception as e:  # noqa: BLE001
             _cleanup_partials(job.folder, dest.stem)
             set_state(st, "failed", _short_error(e))
 
+    gate = _YouTubeGate()
     with ThreadPoolExecutor(max_workers=max(1, job.workers)) as pool:
         for track, st in zip(coll.tracks, job.tracks):
             pool.submit(process, track, st)
 
+    job.progress = ""
     _write_m3u(job)
     _save_manifest(job, finished=True)
     job.state = "finished"
     notify(job, None)
     return job
+
+
+# --------------------------------------------------------------------------- YouTube blocks
+
+BLOCK_PAUSE = 60.0  # first pause after YouTube's "confirm you're not a bot"; doubles each time
+BLOCK_MAX_PAUSE = 600.0
+BLOCK_GIVE_UP = 1800.0  # stop the run if YouTube has refused everything for this long
+STOPPED_MESSAGE = ("Not downloaded: YouTube is blocking downloads from this network for now. "
+                   "Sync this playlist again later to get it.")
+
+
+class _YouTubeGate:
+    """Pauses every worker when YouTube starts refusing ("Sign in to confirm you're not a bot").
+
+    The block covers the whole network for a while, so carrying on just fails every song.
+    Each refusal pauses everyone (1 min, doubling up to 10); a success resets that. After
+    half an hour of refusals the run stops, and the songs left are marked to retry later.
+    """
+
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.paused_until = 0.0
+        self.pause = 0.0
+        self.blocked_since: float | None = None
+        self.stopped = False
+
+    def wait(self, on_wait) -> bool:
+        """Sleep while paused. False once the run has given up."""
+        while True:
+            with self.lock:
+                if self.stopped:
+                    return False
+                left = self.paused_until - time.monotonic()
+            if left <= 0:
+                return True
+            on_wait(left)
+            time.sleep(min(left, 1.0))
+
+    def blocked(self) -> bool:
+        """Record a refusal. True the moment the run gives up."""
+        with self.lock:
+            now = time.monotonic()
+            if self.stopped:
+                return False
+            if self.blocked_since is None:
+                self.blocked_since = now
+            if now - self.blocked_since >= BLOCK_GIVE_UP:
+                self.stopped = True
+                return True
+            if now >= self.paused_until:  # not already paused by another worker
+                self.pause = min(BLOCK_MAX_PAUSE, max(BLOCK_PAUSE, self.pause * 2))
+                self.paused_until = now + self.pause
+            return False
+
+    def ok(self, on_clear) -> None:
+        with self.lock:
+            was_blocked, self.blocked_since, self.pause = self.blocked_since is not None, None, 0.0
+        if was_blocked:
+            on_clear()
+
+
+def _show_block_wait(job: Job, notify: Notify, left: float) -> None:
+    text = ""
+    if left > 0:
+        wait = f"{int(left // 60) + 1} min" if left >= 60 else f"{int(left) + 1} s"
+        text = f"YouTube asked Mixkeep to slow down. Trying again in {wait}"
+    if text != job.progress:
+        job.progress = text
+        notify(job, None)
+
+
+def _stopped_note(job: Job) -> None:
+    with job._lock:
+        job.notes.append("YouTube kept blocking downloads (“confirm you’re not a bot”) for half "
+                         "an hour, so Mixkeep stopped. Everything downloaded so far is saved. Sync "
+                         "this playlist again in an hour or two to get the rest.")
+
+
+def _choose_video(track: Track, prev: dict, on_search):
+    """(best, alternatives, confidence, reasons) for a track that needs downloading."""
+    if track.video_id and not (prev.get("confidence") == "confirmed" and prev.get("match")):
+        # From a YouTube playlist: the video *is* the song, so there's nothing to match.
+        best = youtube.Candidate(track.video_id, track.video_title or track.title,
+                                 track.video_channel or "", track.duration_s or None, 100.0)
+        return best, [], "high", []
+    if prev.get("confidence") == "confirmed" and prev.get("match"):
+        # The user picked this video on the review screen; don't second-guess it.
+        best = youtube.Candidate(**{k: prev["match"][k] for k in
+                                    ("id", "title", "channel", "duration", "score")})
+        return best, prev.get("alternatives", []), "confirmed", []
+    on_search()
+    best, rest = youtube.find_match(track)
+    confidence, reasons = youtube.assess(track, best)
+    return best, [c.to_dict() for c in rest], confidence, reasons
 
 
 # --------------------------------------------------------------------------- review actions
@@ -583,5 +684,7 @@ def _write_m3u(job: Job) -> None:
 
 
 def _short_error(e: Exception) -> str:
+    if youtube.is_blocked(e):
+        return youtube.BLOCKED_MESSAGE + ". Try again later."
     msg = str(e).replace("ERROR: ", "").strip()
     return msg.splitlines()[0][:200] if msg else type(e).__name__

@@ -27,7 +27,7 @@ def _sync_one(url: str, args, out_root: Path, pasted: str | None = None) -> conv
         url=url, out_root=out_root, bitrate=args.bitrate, workers=args.jobs,
         delete_removed=args.delete_removed, pasted=pasted,
     )
-    shown_progress = [False]
+    shown_progress, shown_header, shown_wait = [False], [False], [""]
     print_lock = threading.Lock()
 
     def on_update(job: converter.Job, st: converter.TrackStatus | None) -> None:
@@ -39,8 +39,14 @@ def _sync_one(url: str, args, out_root: Path, pasted: str | None = None) -> conv
                 elif job.state != "starting" and shown_progress[0]:
                     print()
                     shown_progress[0] = False
-                if job.state == "running":
+                if job.state == "running" and not shown_header[0]:
                     _print_header(job)
+                    shown_header[0] = True
+                elif job.state == "running" and job.progress != shown_wait[0]:
+                    # YouTube asked to slow down; say so once a minute, not every second.
+                    if job.progress and not job.progress.endswith(" s"):
+                        print(f"  … {job.progress}")
+                    shown_wait[0] = job.progress
                 return
             if st.state not in _SYMBOL:
                 return  # unchanged tracks stay quiet so a sync shows only what changed

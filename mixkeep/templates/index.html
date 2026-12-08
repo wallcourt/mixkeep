@@ -378,6 +378,7 @@ async function poll() {
   }
   const c = j.counts, finished = c.done + c.skipped + c.failed;
   let meta = c.total ? `${j.owner ? j.owner + " · " : ""}${finished} of ${c.total} tracks` : (j.progress || "");
+  if (c.total && j.progress) meta += ` · ${j.progress}`;
   if (j.state === "finished") meta += ` · saved to ${j.folder}`;
   $("meta").textContent = meta;
   $("bar").style.width = c.total ? `${100 * finished / c.total}%` : "0";
