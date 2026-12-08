@@ -1,3 +1,8 @@
+## What's new
+
+- **Spotify playlists over 100 songs.** A Spotify playlist link only gives Mixkeep the first 100 songs. Now you can copy every song from the Spotify desktop app instead: open the playlist, click any song, press ⌘A then ⌘C (Ctrl+A, Ctrl+C on Windows), and paste them into Mixkeep under **"Spotify playlist over 100 songs? Paste its songs instead"**. Mixkeep remembers the list, so **Sync** works later; paste again under the same name to pick up changes.
+- **Long runs survive YouTube's "confirm you're not a bot".** After a few hundred downloads YouTube can block your network for a while. Mixkeep now pauses and tries again instead of failing every remaining song. If the block lasts half an hour, it stops, keeps everything downloaded so far, and asks you to sync again later.
+
 ## Download
 
 | Your computer | File |
