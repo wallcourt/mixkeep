@@ -1,7 +1,8 @@
 ## What's new
 
-- **Spotify playlists over 100 songs.** A Spotify playlist link only gives Mixkeep the first 100 songs. Now you can copy every song from the Spotify desktop app instead: open the playlist, click any song, press ⌘A then ⌘C (Ctrl+A, Ctrl+C on Windows), and paste them into Mixkeep under **"Spotify playlist over 100 songs? Paste its songs instead"**. Mixkeep remembers the list, so **Sync** works later; paste again under the same name to pick up changes.
-- **Long runs survive YouTube's "confirm you're not a bot".** After a few hundred downloads YouTube can block your network for a while. Mixkeep now pauses and tries again instead of failing every remaining song. If the block lasts half an hour, it stops, keeps everything downloaded so far, and asks you to sync again later.
+- **Album covers.** Every MP3 now has its album cover, album name and year, so it looks right in Apple Music, Finder, phones and car stereos. Songs you already have get theirs the next time you sync, without downloading them again.
+- **Explicit or clean versions.** A new **Versions** menu next to the bitrate chooses which version of a song you get: the same as the original on Spotify or Apple Music (default), explicit when available, or clean when available. If the wrong version is the only match, the song is flagged for review so you can pick another.
+- **YouTube Mix links work.** A song opened from a YouTube Mix (a link with `&list=RD…`) used to fail with "This playlist type is unviewable". Now Mixkeep downloads the song.
 
 ## Download
 
