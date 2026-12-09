@@ -23,13 +23,12 @@ def pasted(keys, extra=""):
     return "\n".join(f"https://open.spotify.com/track/{IDS[k]}?si=x" for k in keys) + extra
 
 
-def fake_track_page(url, session=None, **kw):
-    sid = url.rsplit("/", 1)[-1]
+def fake_track_page(sid, session=None, **kw):
     if sid == IDS["G"]:
-        raise SourceError("Spotify says that link doesn't exist")
+        raise SourceError("Spotify says that song doesn't exist")
     k = sid[0]
-    return Collection(service="spotify", kind="track", name=f"Song {k}", owner="", cover_url=None,
-                      tracks=[Track(1, f"Song {k}", f"Artist {k}", 200, sid)])
+    return {"title": f"Song {k}", "artist": f"Artist {k}", "duration_s": 200,
+            "album": f"Album {k}", "year": "2020", "cover_url": f"http://cover/{k}"}
 
 
 class ParseTest(unittest.TestCase):
@@ -62,12 +61,12 @@ class ResolveTest(unittest.TestCase):
     def test_resolve_uses_cache_and_skips_unreadable(self):
         calls = []
 
-        def page(url, session=None, **kw):
-            calls.append(url)
-            return fake_track_page(url)
+        def page(sid, session=None, **kw):
+            calls.append(sid)
+            return fake_track_page(sid)
 
         cache = {IDS["A"]: {"id": IDS["A"], "title": "Cached A", "artist": "X", "duration_s": 1}}
-        with mock.patch.object(spotify, "fetch", page):
+        with mock.patch.object(spotify, "track_details", page):
             coll = tracklist.resolve(pasted("ABGB"), "Mix", cache)
         self.assertEqual([t.title for t in coll.tracks], ["Cached A", "Song B", "Song B"])
         self.assertEqual([t.index for t in coll.tracks], [1, 2, 3])
@@ -79,13 +78,13 @@ class ResolveTest(unittest.TestCase):
         refusals = [8]
         waits = []
 
-        def page(url, session=None, **kw):
+        def page(sid, session=None, **kw):
             if refusals[0] > 0:
                 refusals[0] -= 1
                 raise spotify.RateLimited(0)
-            return fake_track_page(url)
+            return fake_track_page(sid)
 
-        with mock.patch.object(spotify, "fetch", page), \
+        with mock.patch.object(spotify, "track_details", page), \
              mock.patch.object(tracklist, "MIN_BACKOFF", 0.01), \
              mock.patch.object(tracklist, "MIN_INTERVAL", 0.0), \
              mock.patch.object(tracklist, "MAX_INTERVAL", 0.0):
@@ -95,7 +94,7 @@ class ResolveTest(unittest.TestCase):
         self.assertEqual(coll.notes, [])
 
     def test_pacer_backs_off_and_recovers(self):
-        p = tracklist._Pacer(interval=0.1)
+        p = tracklist.Pacer(interval=0.1)
         tracklist.MIN_INTERVAL = 0.05  # restored by the module patch
         p.limited(0)
         self.assertGreaterEqual(p.waiting(), 9)  # "Retry-After: 0" still pauses
@@ -111,7 +110,7 @@ class ResolveTest(unittest.TestCase):
         self.assertEqual(p.backoff, 0)
 
     def test_gives_up_after_long_refusal(self):
-        with mock.patch.object(spotify, "fetch", side_effect=spotify.RateLimited(0)), \
+        with mock.patch.object(spotify, "track_details", side_effect=spotify.RateLimited(0)), \
              mock.patch.object(tracklist, "MIN_BACKOFF", 0.01), \
              mock.patch.object(tracklist, "GIVE_UP_AFTER", 0.3):
             with self.assertRaisesRegex(SourceError, "Couldn't read any"):
@@ -134,7 +133,7 @@ class PastedSyncTest(unittest.TestCase):
                               lambda t: (youtube.Candidate("v" * 11, t.title, t.artist, 200, 110.0), [])),
             mock.patch.object(youtube, "download_mp3", fake_download),
             mock.patch.object(youtube, "tag_mp3", lambda *a, **k: None),
-            mock.patch.object(spotify, "fetch", fake_track_page),
+            mock.patch.object(spotify, "track_details", fake_track_page),
         ):
             p.start()
             self.addCleanup(p.stop)
@@ -155,13 +154,13 @@ class PastedSyncTest(unittest.TestCase):
         self.assertEqual(len(tracklist.load(folder)), 3)
 
         # Sync from the library: uses the saved list, no Spotify lookups.
-        with mock.patch.object(spotify, "fetch", side_effect=AssertionError("looked up")):
+        with mock.patch.object(spotify, "track_details", side_effect=AssertionError("looked up")):
             job = self.run_job(url)
         self.assertEqual((job.state, self.downloads), ("finished", []))
 
         # Pasting an updated list syncs the changes; known songs aren't looked up again.
         looked_up = []
-        with mock.patch.object(spotify, "fetch",
+        with mock.patch.object(spotify, "track_details",
                                lambda u, **kw: looked_up.append(u) or fake_track_page(u)):
             job = self.run_job(url, pasted("DAC"))
         self.assertEqual(len(looked_up), 1)

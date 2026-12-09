@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import threading
 import time
 import uuid
@@ -19,6 +20,8 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable
+
+import requests
 
 from . import sources, tracklist, youtube
 from .models import Track
@@ -43,6 +46,8 @@ class TrackStatus:
     confidence: str | None = None  # high | low | confirmed
     reasons: list[str] = field(default_factory=list)
     alternatives: list[dict] = field(default_factory=list)
+    details: dict = field(default_factory=dict)  # album, year and cover_url, once known
+    tagged: int = 0  # TAG_VERSION once the MP3 has those tags (cover art included)
     busy: bool = False  # a replace/search is running for this track
     new: bool = False  # added to the playlist since the last sync
 
@@ -157,6 +162,7 @@ def _track_record(t: TrackStatus) -> dict:
         "label": t.label, "filename": t.filename if t.state != "failed" else None,
         "failed": t.state == "failed", "match": t.match, "confidence": t.confidence,
         "reasons": t.reasons, "alternatives": t.alternatives,
+        "details": t.details, "tagged": t.tagged,
     }
 
 
@@ -395,6 +401,9 @@ def run(job: Job, on_update: Notify | None = None) -> Job:
         notify(job, None)
         return job
     saved = {**manifest.get("removed", {}), **manifest.get("tracks", {})}
+    for st in job.tracks:  # details found on an earlier sync don't need looking up again
+        _apply_details(job.source[st.index], (saved.get(st.key) or {}).get("details") or {})
+    details = _DetailsLookup(job.service)
     job.state = "running"
     notify(job, None)
 
@@ -402,6 +411,13 @@ def run(job: Job, on_update: Notify | None = None) -> Job:
         with job._lock:
             st.state, st.message = state, message
         notify(job, st)
+
+    def tag(track: Track, st: TrackStatus, dest: Path) -> None:
+        details.fill(track)
+        youtube.tag_mp3(dest, track, job.album, job.total)
+        with job._lock:
+            # Without a cover (Spotify busy, say), try again on the next sync.
+            st.details, st.tagged = _details_of(track), TAG_VERSION if track.cover_url else 0
 
     def process(track: Track, st: TrackStatus) -> None:
         if st.message.startswith("Duplicate"):
@@ -417,6 +433,14 @@ def run(job: Job, on_update: Notify | None = None) -> Job:
                 if prev.get("match"):
                     st.match, st.alternatives = prev["match"], prev.get("alternatives", [])
                     st.confidence, st.reasons = prev.get("confidence"), prev.get("reasons", [])
+            if (prev.get("tagged") or 0) >= TAG_VERSION:
+                with job._lock:
+                    st.details, st.tagged = prev.get("details") or {}, prev["tagged"]
+            else:
+                try:  # downloaded before Mixkeep added covers: add them now
+                    tag(track, st, dest)
+                except Exception:  # noqa: BLE001 - the MP3 itself is fine
+                    pass
             set_state(st, "skipped", "Already downloaded")
             return
 
@@ -452,7 +476,7 @@ def run(job: Job, on_update: Notify | None = None) -> Job:
             break
         gate.ok(lambda: _show_block_wait(job, notify, 0))
         try:
-            youtube.tag_mp3(dest, track, job.album, job.total)
+            tag(track, st, dest)
             set_state(st, "done")
         except Exception as e:  # noqa: BLE001
             _cleanup_partials(job.folder, dest.stem)
@@ -464,11 +488,65 @@ def run(job: Job, on_update: Notify | None = None) -> Job:
             pool.submit(process, track, st)
 
     job.progress = ""
+    details.close()
+    if tracklist.is_list_url(job.url):
+        try:  # keep the details looked up during this run with the saved song list
+            tracklist.save(job.folder, coll)
+        except OSError:
+            pass
     _write_m3u(job)
     _save_manifest(job, finished=True)
     job.state = "finished"
     notify(job, None)
     return job
+
+
+# --------------------------------------------------------------------------- album details
+
+TAG_VERSION = 2  # 2: album, year and cover art
+DETAILS_GIVE_UP = 120.0  # stop looking up covers if Spotify refuses every lookup this long
+_SPOTIFY_ID_RE = re.compile(r"^[A-Za-z0-9]{22}$")
+_DETAIL_KEYS = ("album", "year", "cover_url")
+
+
+def _details_of(track: Track) -> dict:
+    return {k: v for k in _DETAIL_KEYS if (v := getattr(track, k))}
+
+
+def _apply_details(track: Track, details: dict) -> None:
+    for k in _DETAIL_KEYS:
+        if not getattr(track, k) and details.get(k):
+            setattr(track, k, details[k])
+
+
+class _DetailsLookup:
+    """Looks up album, year and cover for Spotify playlist songs, whose list doesn't have them.
+
+    One request per song, paced like pasted song lists. If Spotify keeps refusing,
+    songs are saved without a cover rather than held up.
+    """
+
+    def __init__(self, service: str):
+        self.service = service
+        self.session: requests.Session | None = None
+        self.pacer: tracklist.Pacer | None = None
+        self.lock = threading.Lock()
+
+    def fill(self, track: Track) -> None:
+        if (self.service != "spotify" or (track.cover_url and track.album)
+                or not _SPOTIFY_ID_RE.match(track.source_id or "")):
+            return
+        with self.lock:
+            if self.session is None:
+                self.session = requests.Session()
+                self.pacer = tracklist.Pacer(give_up=DETAILS_GIVE_UP)
+        info = tracklist.lookup(self.session, track.source_id, self.pacer)
+        if info:
+            _apply_details(track, info)
+
+    def close(self) -> None:
+        if self.session is not None:
+            self.session.close()
 
 
 # --------------------------------------------------------------------------- YouTube blocks
@@ -623,6 +701,7 @@ def replace_track(job: Job, index: int, video_url: str, notify: Notify | None = 
                 st.alternatives.insert(0, old)
             st.match, st.filename = got.to_dict(), fname
             st.confidence, st.reasons = "confirmed", []
+            st.details, st.tagged = _details_of(track), TAG_VERSION
             st.busy = False
         set_state("done")
     except Exception as e:  # noqa: BLE001

@@ -2,7 +2,7 @@
 
 [![tests](https://github.com/wallcourt/mixkeep/actions/workflows/tests.yml/badge.svg)](https://github.com/wallcourt/mixkeep/actions/workflows/tests.yml)
 
-**Keep your playlists as MP3s you own.** Paste a public Spotify, Apple Music or YouTube playlist link and Mixkeep turns it into tagged MP3 files plus an `.m3u8` playlist that any player can open: VLC, foobar2000, Rockbox, an iPod, a car USB stick, Plex, Jellyfin, your phone. When the playlist changes, run it again and only the new songs are downloaded.
+**Keep your playlists as MP3s you own.** Paste a public Spotify, Apple Music or YouTube playlist link and Mixkeep turns it into tagged MP3 files (with album cover art) plus an `.m3u8` playlist that any player can open: VLC, foobar2000, Rockbox, an iPod, a car USB stick, Plex, Jellyfin, your phone. When the playlist changes, run it again and only the new songs are downloaded.
 
 - **No accounts or API keys.** Paste a link and go.
 - **Check the matches.** Songs from Spotify and Apple Music are matched to YouTube uploads. Doubtful matches are flagged with the reason. You can preview the alternatives, pick another, or paste your own link, and Mixkeep remembers your fixes.
@@ -89,6 +89,7 @@ Converting a playlist you've converted before updates it:
 - **Songs added back** are restored from `Removed from playlist/` instead of downloaded again.
 - **Renamed playlists** keep their folder, which is renamed to match.
 - **Songs that failed** last time are retried.
+- **Songs downloaded before covers were added** (before 0.3.0) get their album, year and cover added, without downloading them again.
 
 The web page lists everything you've converted under **Your playlists**, with **Sync** and **Sync all** buttons. To sync automatically, schedule `mixkeep --all`, for example every morning at 8 with `crontab -e` (adjust the path to where `mixkeep` is installed):
 
@@ -121,6 +122,7 @@ python3 -m venv .venv
 | Read the track list | `mixkeep/sources.py` → `spotify.py`, `applemusic.py`, `ytplaylist.py`, `tracklist.py` (pasted Spotify songs) | Recognises the link and reads it without API keys. Spotify: the public embed page (its official API only returns playlists the signed-in user owns). Apple Music: JSON embedded in the public page. YouTube: yt-dlp. |
 | Find the song on YouTube | `mixkeep/youtube.py` | Scores up to 8 search results on duration (the strongest signal), channel, title and artist words, with penalties for live, cover, remix, sped-up and alternate-edition uploads. Tries other search wordings when YouTube returns nothing. |
 | Download and convert | `mixkeep/youtube.py` | yt-dlp best audio → ffmpeg → MP3, then ID3 tags with mutagen. |
+| Album, year and cover | `mixkeep/spotify.py`, `mixkeep/artwork.py` | Spotify playlist songs: one paced lookup of each song's public page (its link-preview tags name the album). Albums, Apple Music and YouTube already include them; YouTube thumbnails are cropped square with ffmpeg. A missing cover never fails a song. |
 | Sync | `mixkeep/converter.py` | Compares the playlist with the folder's `.mixkeep.json` (songs are tracked by the service's ID, not the file name), renames and moves files, then downloads what's missing, 3 at a time. Shared by the terminal and web versions. |
 | Web UI | `mixkeep/web.py`, `mixkeep/templates/index.html` | Flask, bound to 127.0.0.1 only. |
 | Startup | `mixkeep/launcher.py`, `mixkeep/updater.py` | Updates yt-dlp (daily at most) before it's imported, then runs the CLI. pip installs upgrade with pip; the desktop app downloads the new yt-dlp from PyPI, checks its SHA-256 and loads it in place of the bundled copy, falling back to the bundled one if it fails. |

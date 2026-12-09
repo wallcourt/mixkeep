@@ -102,7 +102,7 @@ def parse_text(text: str) -> tuple[list[tuple[str, object]], list[str]]:
     return items, notes
 
 
-class _Pacer:
+class Pacer:
     """Spaces out requests from all workers and backs off together when Spotify says "slow down".
 
     Spotify answers too many requests with 429 and "Retry-After: 0", and keeps refusing for a
@@ -110,8 +110,9 @@ class _Pacer:
     2 min) and halves the request rate; a run of successes speeds back up.
     """
 
-    def __init__(self, interval: float | None = None):
+    def __init__(self, interval: float | None = None, give_up: float | None = None):
         self.interval = MIN_INTERVAL if interval is None else interval
+        self.give_up = give_up
         self.backoff = 0.0
         self.next_at = 0.0
         self.paused_until = 0.0
@@ -150,16 +151,20 @@ class _Pacer:
         return max(0.0, self.paused_until - time.monotonic())
 
     def stalled(self) -> bool:
-        return time.monotonic() - self.last_success > GIVE_UP_AFTER
+        limit = GIVE_UP_AFTER if self.give_up is None else self.give_up
+        return time.monotonic() - self.last_success > limit
 
 
-def _lookup(session: requests.Session, sid: str, pacer: _Pacer) -> dict | None:
-    """Title, artist and length of one song from its public page, or None if it can't be read."""
+def lookup(session: requests.Session, sid: str, pacer: Pacer) -> dict | None:
+    """Title, artist, length, album, year and cover of one song from its public page.
+
+    None if it can't be read.
+    """
     errors = 0
     while not pacer.stalled():
         pacer.wait()
         try:
-            coll = spotify.fetch(f"https://open.spotify.com/track/{sid}", session=session)
+            info = spotify.track_details(sid, session=session)
         except spotify.RateLimited as e:
             pacer.limited(e.retry_after)  # not this song's fault: wait and try again
             continue
@@ -172,8 +177,7 @@ def _lookup(session: requests.Session, sid: str, pacer: _Pacer) -> dict | None:
             time.sleep(2 * errors)
             continue
         pacer.ok()
-        t = coll.tracks[0]
-        return {"title": t.title, "artist": t.artist, "duration_s": t.duration_s}
+        return info
     return None
 
 
@@ -192,9 +196,9 @@ def resolve(text: str, name: str, cache: dict[str, dict] | None = None,
     progress = on_progress or (lambda *_: None)
     progress(0, len(to_fetch), 0.0)
     if to_fetch:
-        pacer = _Pacer()
+        pacer = Pacer()
         with requests.Session() as session, ThreadPoolExecutor(WORKERS) as pool:
-            futures = {pool.submit(_lookup, session, sid, pacer): sid for sid in to_fetch}
+            futures = {pool.submit(lookup, session, sid, pacer): sid for sid in to_fetch}
             pending, done = set(futures), 0
             while pending:
                 finished, pending = wait(pending, timeout=1.0)
@@ -217,7 +221,8 @@ def resolve(text: str, name: str, cache: dict[str, dict] | None = None,
                 missing.append(f"https://open.spotify.com/track/{sid}")
                 continue
         tracks.append(Track(index=len(tracks) + 1, title=info["title"], artist=info["artist"],
-                            duration_s=info["duration_s"], source_id=sid))
+                            duration_s=info["duration_s"], source_id=sid, album=info.get("album"),
+                            year=info.get("year"), cover_url=info.get("cover_url")))
     if not tracks:
         raise SourceError("Couldn't read any of those songs from Spotify. Try again in a minute.")
     if missing:
@@ -246,7 +251,8 @@ def cache_from(songs: list[dict]) -> dict[str, dict]:
 
 def from_saved(songs: list[dict], name: str) -> Collection:
     tracks = [Track(index=i, title=s["title"], artist=s.get("artist", ""),
-                    duration_s=s.get("duration_s", 0), source_id=s["id"])
+                    duration_s=s.get("duration_s", 0), source_id=s["id"], album=s.get("album"),
+                    year=s.get("year"), cover_url=s.get("cover_url"))
               for i, s in enumerate(songs, start=1)]
     return Collection(service="spotify", kind="playlist", name=name, owner="", cover_url=None,
                       tracks=tracks)
@@ -254,7 +260,8 @@ def from_saved(songs: list[dict], name: str) -> Collection:
 
 def save(folder: Path, coll: Collection) -> None:
     data = {"version": 1, "name": coll.name, "songs": [
-        {"id": t.source_id, "title": t.title, "artist": t.artist, "duration_s": t.duration_s}
+        {"id": t.source_id, "title": t.title, "artist": t.artist, "duration_s": t.duration_s,
+         **{k: v for k in ("album", "year", "cover_url") if (v := getattr(t, k))}}
         for t in coll.tracks]}
     tmp = folder / (SONGS_FILE + ".tmp")
     tmp.write_text(json.dumps(data, indent=1, ensure_ascii=False), encoding="utf-8")

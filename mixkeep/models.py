@@ -20,6 +20,10 @@ class Track:
     video_id: str | None = None
     video_title: str | None = None
     video_channel: str | None = None
+    # Album details for the MP3's tags and cover art (filled in when the source has them).
+    album: str | None = None
+    year: str | None = None
+    cover_url: str | None = None
 
     @property
     def primary_artist(self) -> str:

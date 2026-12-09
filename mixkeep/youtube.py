@@ -8,8 +8,9 @@ from pathlib import Path
 
 import yt_dlp
 from mutagen.easyid3 import EasyID3
-from mutagen.id3 import ID3NoHeaderError
+from mutagen.id3 import APIC, ID3, ID3NoHeaderError
 
+from . import artwork
 from .models import Track
 from .tools import ydl_opts
 
@@ -284,6 +285,16 @@ def tag_mp3(path: Path, track: Track, album: str | None, total: int) -> None:
     tags["title"] = track.title
     tags["artist"] = track.artist
     tags["tracknumber"] = f"{track.index}/{total}"
+    album = track.album or album
     if album:
         tags["album"] = album
+    if track.year:
+        tags["date"] = track.year
     tags.save(str(path))
+
+    cover = artwork.get(track.cover_url) if track.cover_url else None
+    if cover:
+        id3 = ID3(str(path))
+        id3.delall("APIC")
+        id3.add(APIC(encoding=3, mime=artwork.mime(cover), type=3, desc="Cover", data=cover))
+        id3.save(str(path))

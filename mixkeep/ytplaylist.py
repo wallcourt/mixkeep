@@ -12,6 +12,7 @@ from urllib.parse import parse_qs, urlparse
 
 import yt_dlp
 
+from . import artwork
 from .models import Collection, SourceError, Track
 from .tools import ydl_opts
 
@@ -137,6 +138,9 @@ def _video_track(e: dict, index: int) -> Track:
         video_id=e["id"],
         video_title=e.get("title"),
         video_channel=channel,
+        album=e.get("album") or None,
+        year=str(e.get("release_year") or "") or None,
+        cover_url=artwork.youtube_url(e["id"]),
     )
 
 

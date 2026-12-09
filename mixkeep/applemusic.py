@@ -72,6 +72,11 @@ def _links(item: dict) -> str:
     return ", ".join(link["title"] for link in item.get("subtitleLinks") or [] if link.get("title"))
 
 
+def _album_name(item: dict) -> str | None:
+    links = item.get("tertiaryLinks") or []
+    return (links[0].get("title") or None) if links else None
+
+
 def _section(sections: list[dict], kind: str) -> dict | None:
     return next((s for s in sections if s.get("itemKind") == kind), None)
 
@@ -104,6 +109,8 @@ def fetch(url: str, timeout: float = 20) -> Collection:
 
     name = header.get("title") or cid
     owner = _links(header)
+    album_cover = (_artwork(header.get("artwork")) or _artwork(track_list.get("containerArtwork"))
+                   if kind == "album" else None)
     tracks: list[Track] = []
     for item in track_list["items"]:
         ids = (item.get("contentDescriptor") or {}).get("identifiers") or {}
@@ -119,6 +126,9 @@ def fetch(url: str, timeout: float = 20) -> Collection:
             artist=_links(item) or owner,
             duration_s=(item.get("duration") or 0) / 1000,
             source_id=tid,
+            # Playlist songs carry their own cover and album; an album's songs use the album's.
+            album=name if kind == "album" else _album_name(item),
+            cover_url=_artwork(item.get("artwork")) or album_cover,
         ))
     if not tracks:
         raise SourceError("Couldn't find that song on its Apple Music album page.")
