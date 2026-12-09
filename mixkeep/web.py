@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import io
+import json
 import socket
 import subprocess
 import sys
@@ -12,7 +13,7 @@ from pathlib import Path
 
 from flask import Flask, abort, jsonify, render_template, request, send_file
 
-from . import converter, sources, tracklist, youtube
+from . import converter, sources, tracklist, updater, youtube
 
 OUT_ROOT = Path.home() / "Music" / "Mixkeep"  # replaced by serve() / start_in_thread()
 DESKTOP = False  # True inside the desktop app: no browser downloads, folder picker available
@@ -28,9 +29,30 @@ def index():
     return render_template("index.html")
 
 
+def _prefs_path() -> Path:
+    return updater.data_dir() / "prefs.json"
+
+
+def _load_prefs() -> dict:
+    try:
+        return json.loads(_prefs_path().read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+
+
+def _save_prefs(prefs: dict) -> None:
+    """Remember the bitrate and versions choices for next time. Best effort."""
+    try:
+        if prefs != _load_prefs():
+            _prefs_path().parent.mkdir(parents=True, exist_ok=True)
+            _prefs_path().write_text(json.dumps(prefs), encoding="utf-8")
+    except OSError:
+        pass
+
+
 @app.get("/api/config")
 def get_config():
-    return jsonify(desktop=DESKTOP, output_dir=str(OUT_ROOT))
+    return jsonify(desktop=DESKTOP, output_dir=str(OUT_ROOT), prefs=_load_prefs())
 
 
 @app.post("/api/output-dir")
@@ -75,13 +97,17 @@ def create_job():
     bitrate = str(data.get("bitrate") or "192")
     if bitrate not in {"128", "192", "256", "320"}:
         bitrate = "192"
+    versions = str(data.get("versions") or "match")
+    if versions not in youtube.VERSIONS:
+        versions = "match"
+    _save_prefs({"bitrate": bitrate, "versions": versions})
 
     with jobs_lock:
         # Two runs of the same playlist at once would fight over its files.
         for other in jobs.values():
             if other.state in ("starting", "running") and sources.parse_url(other.url) == target:
                 return jsonify(id=other.id, already_running=True), 200
-        job = converter.Job(url=url, out_root=OUT_ROOT, bitrate=bitrate, pasted=pasted,
+        job = converter.Job(url=url, out_root=OUT_ROOT, bitrate=bitrate, versions=versions, pasted=pasted,
                             delete_removed=bool(data.get("delete_removed")))
         jobs[job.id] = job
     threading.Thread(target=converter.run, args=(job,), daemon=True).start()

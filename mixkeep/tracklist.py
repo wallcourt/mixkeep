@@ -222,7 +222,8 @@ def resolve(text: str, name: str, cache: dict[str, dict] | None = None,
                 continue
         tracks.append(Track(index=len(tracks) + 1, title=info["title"], artist=info["artist"],
                             duration_s=info["duration_s"], source_id=sid, album=info.get("album"),
-                            year=info.get("year"), cover_url=info.get("cover_url")))
+                            year=info.get("year"), cover_url=info.get("cover_url"),
+                            explicit=info.get("explicit")))
     if not tracks:
         raise SourceError("Couldn't read any of those songs from Spotify. Try again in a minute.")
     if missing:
@@ -252,7 +253,7 @@ def cache_from(songs: list[dict]) -> dict[str, dict]:
 def from_saved(songs: list[dict], name: str) -> Collection:
     tracks = [Track(index=i, title=s["title"], artist=s.get("artist", ""),
                     duration_s=s.get("duration_s", 0), source_id=s["id"], album=s.get("album"),
-                    year=s.get("year"), cover_url=s.get("cover_url"))
+                    year=s.get("year"), cover_url=s.get("cover_url"), explicit=s.get("explicit"))
               for i, s in enumerate(songs, start=1)]
     return Collection(service="spotify", kind="playlist", name=name, owner="", cover_url=None,
                       tracks=tracks)
@@ -261,7 +262,7 @@ def from_saved(songs: list[dict], name: str) -> Collection:
 def save(folder: Path, coll: Collection) -> None:
     data = {"version": 1, "name": coll.name, "songs": [
         {"id": t.source_id, "title": t.title, "artist": t.artist, "duration_s": t.duration_s,
-         **{k: v for k in ("album", "year", "cover_url") if (v := getattr(t, k))}}
+         **{k: v for k in ("album", "year", "cover_url", "explicit") if (v := getattr(t, k)) is not None}}
         for t in coll.tracks]}
     tmp = folder / (SONGS_FILE + ".tmp")
     tmp.write_text(json.dumps(data, indent=1, ensure_ascii=False), encoding="utf-8")

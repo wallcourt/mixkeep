@@ -141,6 +141,11 @@
       <option value="256">256 kbps</option>
       <option value="320">320 kbps</option>
     </select>
+    <select id="versions" aria-label="Explicit or clean versions" title="Which version of songs with explicit lyrics to download">
+      <option value="match" selected>Versions: same as original</option>
+      <option value="explicit">Explicit when available</option>
+      <option value="clean">Clean when available</option>
+    </select>
     <button id="go">Convert</button>
   </form>
   <label class="opts"><input type="checkbox" id="delRemoved">
@@ -237,7 +242,7 @@ async function startJob(url, extra = {}) {
   $("err").textContent = "";
   $("go").disabled = true; $("pasteGo").disabled = true;
   try {
-    const data = await api("/api/jobs", { url, bitrate: $("bitrate").value, delete_removed: $("delRemoved").checked, ...extra });
+    const data = await api("/api/jobs", { url, bitrate: $("bitrate").value, versions: $("versions").value, delete_removed: $("delRemoved").checked, ...extra });
     jobId = data.id; job = null; openIdx = null; setFilter("all");
     if (extra.songs != null) { closePaste(); $("pasteText").value = ""; $("pasteCount").textContent = ""; }
     rows.clear();
@@ -333,6 +338,9 @@ async function loadConfig() {
   let cfg;
   try { cfg = await api("/api/config"); } catch { return; }
   $("outDir").textContent = cfg.output_dir;
+  for (const k of ["bitrate", "versions"]) {  // the choices used last time
+    if (cfg.prefs && [...$(k).options].some(o => o.value === cfg.prefs[k])) $(k).value = cfg.prefs[k];
+  }
   $("where").hidden = false;
   if (cfg.desktop) {
     $("zip").hidden = true;  // the app's window can't save downloads; "Show in folder" covers it

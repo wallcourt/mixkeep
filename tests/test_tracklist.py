@@ -130,7 +130,7 @@ class PastedSyncTest(unittest.TestCase):
 
         for p in (
             mock.patch.object(youtube, "find_match",
-                              lambda t: (youtube.Candidate("v" * 11, t.title, t.artist, 200, 110.0), [])),
+                              lambda t, *a: (youtube.Candidate("v" * 11, t.title, t.artist, 200, 110.0), [])),
             mock.patch.object(youtube, "download_mp3", fake_download),
             mock.patch.object(youtube, "tag_mp3", lambda *a, **k: None),
             mock.patch.object(spotify, "track_details", fake_track_page),

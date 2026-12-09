@@ -77,6 +77,7 @@ class Job:
     url: str
     out_root: Path
     bitrate: str = "192"
+    versions: str = "match"  # explicit/clean preference: see youtube.VERSIONS
     workers: int = 3
     delete_removed: bool = False
     pasted: str | None = None  # song links pasted for a playlist over Spotify's 100-song limit
@@ -450,7 +451,10 @@ def run(job: Job, on_update: Notify | None = None) -> Job:
                 set_state(st, "failed", STOPPED_MESSAGE)
                 return
             try:
-                found = found or _choose_video(track, prev, lambda: set_state(st, "searching"))
+                if not found and track.explicit is None:
+                    details.fill(track)  # whether it's explicit, before choosing a version
+                found = found or _choose_video(track, prev, lambda: set_state(st, "searching"),
+                                               job.versions)
                 best, alts, confidence, reasons = found
                 with job._lock:
                     st.match, st.alternatives = best.to_dict(), alts
@@ -506,16 +510,16 @@ def run(job: Job, on_update: Notify | None = None) -> Job:
 TAG_VERSION = 2  # 2: album, year and cover art
 DETAILS_GIVE_UP = 120.0  # stop looking up covers if Spotify refuses every lookup this long
 _SPOTIFY_ID_RE = re.compile(r"^[A-Za-z0-9]{22}$")
-_DETAIL_KEYS = ("album", "year", "cover_url")
+_DETAIL_KEYS = ("album", "year", "cover_url", "explicit")
 
 
 def _details_of(track: Track) -> dict:
-    return {k: v for k in _DETAIL_KEYS if (v := getattr(track, k))}
+    return {k: v for k in _DETAIL_KEYS if (v := getattr(track, k)) not in (None, "")}
 
 
 def _apply_details(track: Track, details: dict) -> None:
     for k in _DETAIL_KEYS:
-        if not getattr(track, k) and details.get(k):
+        if getattr(track, k) in (None, "") and details.get(k) not in (None, ""):
             setattr(track, k, details[k])
 
 
@@ -530,6 +534,7 @@ class _DetailsLookup:
         self.service = service
         self.session: requests.Session | None = None
         self.pacer: tracklist.Pacer | None = None
+        self.tried: set[str] = set()
         self.lock = threading.Lock()
 
     def fill(self, track: Track) -> None:
@@ -537,6 +542,9 @@ class _DetailsLookup:
                 or not _SPOTIFY_ID_RE.match(track.source_id or "")):
             return
         with self.lock:
+            if track.source_id in self.tried:
+                return  # once per song per sync, even if Spotify had nothing
+            self.tried.add(track.source_id)
             if self.session is None:
                 self.session = requests.Session()
                 self.pacer = tracklist.Pacer(give_up=DETAILS_GIVE_UP)
@@ -625,7 +633,7 @@ def _stopped_note(job: Job) -> None:
                          "this playlist again in an hour or two to get the rest.")
 
 
-def _choose_video(track: Track, prev: dict, on_search):
+def _choose_video(track: Track, prev: dict, on_search, versions: str = "match"):
     """(best, alternatives, confidence, reasons) for a track that needs downloading."""
     if track.video_id and not (prev.get("confidence") == "confirmed" and prev.get("match")):
         # From a YouTube playlist: the video *is* the song, so there's nothing to match.
@@ -638,8 +646,8 @@ def _choose_video(track: Track, prev: dict, on_search):
                                     ("id", "title", "channel", "duration", "score")})
         return best, prev.get("alternatives", []), "confirmed", []
     on_search()
-    best, rest = youtube.find_match(track)
-    confidence, reasons = youtube.assess(track, best)
+    best, rest = youtube.find_match(track, versions)
+    confidence, reasons = youtube.assess(track, best, versions)
     return best, [c.to_dict() for c in rest], confidence, reasons
 
 
@@ -649,7 +657,7 @@ def search_track(job: Job, index: int, query: str | None = None) -> list[dict]:
     """Search YouTube again for one track (optionally with the user's own query)."""
     track = job.source[index]
     queries = [query.strip()] if query and query.strip() else None
-    cands = youtube.search_candidates(track, queries)[: youtube.ALTERNATIVES + 4]
+    cands = youtube.search_candidates(track, queries, job.versions)[: youtube.ALTERNATIVES + 4]
     return [c.to_dict() for c in cands]
 
 

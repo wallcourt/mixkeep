@@ -24,6 +24,7 @@ class Track:
     album: str | None = None
     year: str | None = None
     cover_url: str | None = None
+    explicit: bool | None = None  # None: the source doesn't say
 
     @property
     def primary_artist(self) -> str:

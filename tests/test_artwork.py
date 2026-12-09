@@ -39,7 +39,7 @@ class DetailsTest(unittest.TestCase):
         info = spotify.track_details("x" * 22, session=FakeSession(PAGE))
         self.assertEqual(info, {"title": "Despacito", "artist": "Luis Fonsi, Daddy Yankee",
                                 "duration_s": 229.0, "album": "VIDA", "year": "2019",
-                                "cover_url": "https://i.scdn.co/image/abc"})
+                                "cover_url": "https://i.scdn.co/image/abc", "explicit": None})
 
     def test_album_names_with_dots_survive(self):
         page = PAGE.replace("· VIDA ·", "· Vol. 1 · Live ·")
@@ -112,7 +112,7 @@ class SyncDetailsTest(unittest.TestCase):
             mock.patch.object(sources, "fetch", lambda u: coll),
             mock.patch.object(spotify, "track_details", details),
             mock.patch.object(youtube, "find_match",
-                              lambda t: (youtube.Candidate("v" * 11, t.title, "Artist", 200, 110.0), [])),
+                              lambda t, *a: (youtube.Candidate("v" * 11, t.title, "Artist", 200, 110.0), [])),
             mock.patch.object(youtube, "download_mp3", download),
             mock.patch.object(youtube, "tag_mp3",
                               lambda path, t, album, total: self.tagged.append((t.album, t.cover_url))),

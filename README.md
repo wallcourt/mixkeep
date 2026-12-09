@@ -67,6 +67,16 @@ A Spotify playlist link only gives Mixkeep the first 100 songs. To get them all,
 
 Each song is read from its own public Spotify page (about 500 songs in half a minute), so no account or API keys are needed. To update the playlist, paste its songs again under the same name: only new songs are downloaded. **Sync** re-checks the last pasted list without asking Spotify again. If you first converted the playlist from its link, paste under the same name and the songs you already have are reused.
 
+## Explicit and clean versions
+
+Many songs have both an explicit and a clean upload on YouTube. The **Versions** menu next to the bitrate chooses which one you get (`--versions` in the terminal):
+
+- **Same as original** (default): explicit songs on Spotify or Apple Music avoid uploads labelled *Clean*, *Edited*, *Censored* or *Radio Edit*, and clean songs avoid ones labelled *Explicit*, *Uncensored* or *Dirty*.
+- **Explicit when available** avoids clean-labelled uploads for every song.
+- **Clean when available** searches for clean uploads first. When the original is explicit and the chosen video doesn't say it's clean, the song is flagged for review.
+
+If the wrong version is the only good match, Mixkeep still downloads it and flags it ("Looks like the clean version") so you can pick another. This works from YouTube's video titles: an upload that doesn't say which version it is can't be told apart. The menu applies to songs downloaded from now on; fix ones you already have from the review screen. YouTube links are used exactly as given.
+
 ## Reviewing matches
 
 When a conversion finishes, Mixkeep opens on **Needs review** if anything looks off: songs it couldn't find, or matches whose length differs from the original by more than 15 seconds or whose title or channel only loosely fits. Open a song to:

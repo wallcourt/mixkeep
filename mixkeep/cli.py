@@ -24,7 +24,7 @@ _SYMBOL = {"done": "✓", "failed": "✗"}
 
 def _sync_one(url: str, args, out_root: Path, pasted: str | None = None) -> converter.Job:
     job = converter.Job(
-        url=url, out_root=out_root, bitrate=args.bitrate, workers=args.jobs,
+        url=url, out_root=out_root, bitrate=args.bitrate, versions=args.versions, workers=args.jobs,
         delete_removed=args.delete_removed, pasted=pasted,
     )
     shown_progress, shown_header, shown_wait = [False], [False], [""]
@@ -125,6 +125,9 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("-o", "--output", default=DEFAULT_OUTPUT,
                    help=f"output folder (default: {DEFAULT_OUTPUT}; or set MIXKEEP_OUTPUT)")
     p.add_argument("-b", "--bitrate", default="192", choices=["128", "192", "256", "320"])
+    p.add_argument("--versions", default="match", choices=["match", "explicit", "clean"],
+                   help="which version of songs with swearing to download: the same as the "
+                        "original (default), explicit when available, or clean when available")
     p.add_argument("-j", "--jobs", type=int, default=3, help="parallel downloads (default: 3)")
     p.add_argument("--delete-removed", action="store_true",
                    help="permanently delete songs removed from the playlist "

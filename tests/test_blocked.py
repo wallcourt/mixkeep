@@ -22,7 +22,7 @@ class BlockedTest(unittest.TestCase):
         for p in (
             mock.patch.object(sources, "fetch", lambda u: coll),
             mock.patch.object(youtube, "find_match",
-                              lambda t: (youtube.Candidate("v" * 11, t.title, "Artist", 200, 110.0), [])),
+                              lambda t, *a: (youtube.Candidate("v" * 11, t.title, "Artist", 200, 110.0), [])),
             mock.patch.object(youtube, "tag_mp3", lambda *a, **k: None),
             mock.patch.object(converter, "BLOCK_PAUSE", 0.01),
             mock.patch.object(converter, "BLOCK_MAX_PAUSE", 0.02),

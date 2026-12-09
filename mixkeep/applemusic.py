@@ -129,6 +129,7 @@ def fetch(url: str, timeout: float = 20) -> Collection:
             # Playlist songs carry their own cover and album; an album's songs use the album's.
             album=name if kind == "album" else _album_name(item),
             cover_url=_artwork(item.get("artwork")) or album_cover,
+            explicit=bool(item.get("showExplicitBadge")),
         ))
     if not tracks:
         raise SourceError("Couldn't find that song on its Apple Music album page.")

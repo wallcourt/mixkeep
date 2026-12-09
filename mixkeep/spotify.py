@@ -10,6 +10,7 @@ user pastes the songs themselves (see tracklist.py).
 
 from __future__ import annotations
 
+import base64
 import html
 import json
 import re
@@ -103,6 +104,7 @@ def fetch(url: str, timeout: float = 20, session: requests.Session | None = None
                 "subtitle": ", ".join(a.get("name", "") for a in entity.get("artists", []))
                 or entity.get("subtitle", ""),
                 "duration": entity.get("duration", 0),
+                "isExplicit": entity.get("isExplicit"),
             }
         ]
 
@@ -126,6 +128,7 @@ def fetch(url: str, timeout: float = 20, session: requests.Session | None = None
                 album=entity.get("name") if kind == "album" else None,
                 year=year if kind in ("album", "track") else None,
                 cover_url=cover if kind in ("album", "track") else None,
+                explicit=t.get("isExplicit") if t.get("isExplicit") is not None else None,
             )
         )
 
@@ -183,7 +186,7 @@ def track_details(sid: str, timeout: float = 20, session: requests.Session | Non
     if not title or not artist:
         t = fetch(f"https://open.spotify.com/track/{sid}", timeout=timeout, session=session).tracks[0]
         return {"title": t.title, "artist": t.artist, "duration_s": t.duration_s,
-                "album": None, "year": t.year, "cover_url": t.cover_url}
+                "album": None, "year": t.year, "cover_url": t.cover_url, "explicit": t.explicit}
     album = None
     m = re.match(r"^(?P<album>.+) · Song · \d{4}$", meta.get("og:description", "").removeprefix(artist + " · "))
     if m:
@@ -194,4 +197,20 @@ def track_details(sid: str, timeout: float = 20, session: requests.Session | Non
         duration = 0.0
     return {"title": title, "artist": artist, "duration_s": duration, "album": album,
             "year": (meta.get("music:release_date") or "")[:4] or None,
-            "cover_url": meta.get("og:image") or None}
+            "cover_url": meta.get("og:image") or None, "explicit": _page_explicit(resp.text, sid)}
+
+
+_STATE_RE = re.compile(r'<script id="initialState" type="text/plain">([^<]+)</script>')
+
+
+def _page_explicit(page: str, sid: str) -> bool | None:
+    """The song's own rating from the page's app data (the visible badges include other songs')."""
+    m = _STATE_RE.search(page)
+    if not m:
+        return None
+    try:
+        state = json.loads(base64.b64decode(m.group(1)))
+        item = state["entities"]["items"][f"spotify:track:{sid}"]
+    except (ValueError, KeyError, TypeError):
+        return None
+    return "EXPLICIT" in ((item.get("contentRatingV2") or {}).get("labels") or [])

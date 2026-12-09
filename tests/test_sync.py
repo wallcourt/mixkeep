@@ -31,7 +31,7 @@ class SyncTest(unittest.TestCase):
         self.folder = self.root / "My Mix"
         self.downloads = []
 
-        def fake_find(track):
+        def fake_find(track, *a):
             vid = f"vid{track.source_id[-1]}xxxxxxx"[:11]
             return youtube.Candidate(vid, track.title, track.artist, 200, 110.0), []
 
@@ -134,7 +134,7 @@ class SyncTest(unittest.TestCase):
         self.assertEqual(job.track(3).message, "Duplicate of #1")
 
     def test_failed_track_is_retried_on_next_sync(self):
-        def failing_find(track):
+        def failing_find(track, *a):
             raise youtube.NoMatchError("nothing", [])
         with mock.patch.object(youtube, "find_match", failing_find):
             job = self.sync("AB")

@@ -43,6 +43,39 @@ _HARMLESS_QUALIFIERS = {
 }
 _BRACKETS_RE = re.compile(r"[(\[](.*?)[)\]]")
 
+# Which version of a song to download: "match" the original's explicit/clean rating,
+# or always prefer "explicit" or "clean" when YouTube has both.
+VERSIONS = ("match", "explicit", "clean")
+_CLEAN_RE = re.compile(r"\b(?:clean (?:version|edit)|radio (?:edit|version)|clean|edited|censored|"
+                       r"kidz bop|family friendly)\b")
+_EXPLICIT_RE = re.compile(r"\b(?:explicit|uncensored|dirty)\b")
+WRONG_VERSION_PENALTY = 45
+CLEAN_BONUS = 10
+UNLABELLED_PENALTY = 25  # clean wanted, the original is explicit, and the upload doesn't say clean
+
+
+def wanted_version(track: Track, versions: str = "match") -> str | None:
+    """ "explicit", "clean" or None (no preference) for this track under the user's setting."""
+    if versions in ("explicit", "clean"):
+        return versions
+    return {True: "explicit", False: "clean"}.get(track.explicit)
+
+
+def _unlabelled_explicit(track: Track, title: str, versions: str) -> bool:
+    """Clean wanted, but this upload of an explicit song doesn't say it's clean: probably explicit."""
+    return (versions == "clean" and track.explicit is True
+            and not _CLEAN_RE.search(_norm(title)) and not _EXPLICIT_RE.search(_norm(title)))
+
+
+def _version_mismatch(track: Track, title: str, want: str | None) -> str | None:
+    """ "clean" / "explicit" if a video title says it's the version the user doesn't want."""
+    t, sp = _norm(title), _norm(track.title)
+    if want == "explicit" and _CLEAN_RE.search(t) and not _CLEAN_RE.search(sp):
+        return "clean"
+    if want == "clean" and _EXPLICIT_RE.search(t) and not _EXPLICIT_RE.search(sp):
+        return "explicit"
+    return None
+
 
 class Blocked(Exception):
     """YouTube is refusing this network for now ("Sign in to confirm you're not a bot", 429)."""
@@ -85,13 +118,13 @@ class Candidate:
         }
 
     @classmethod
-    def from_entry(cls, e: dict, track: Track | None = None) -> "Candidate":
+    def from_entry(cls, e: dict, track: Track | None = None, versions: str = "match") -> "Candidate":
         return cls(
             id=e["id"],
             title=e.get("title") or "",
             channel=e.get("channel") or e.get("uploader") or "",
             duration=e.get("duration"),
-            score=_score(track, e) if track else 0.0,
+            score=_score(track, e, versions) if track else 0.0,
         )
 
 
@@ -99,7 +132,7 @@ def _norm(s: str) -> str:
     return re.sub(r"[^\w\s]", " ", s.lower())
 
 
-def _score(track: Track, entry: dict) -> float:
+def _score(track: Track, entry: dict, versions: str = "match") -> float:
     title = entry.get("title") or ""
     channel = entry.get("channel") or entry.get("uploader") or ""
     t, sp_title, sp_artist = _norm(title), _norm(track.title), _norm(track.primary_artist)
@@ -134,9 +167,19 @@ def _score(track: Track, entry: dict) -> float:
     if sp_artist and sp_artist not in t and sp_artist not in _norm(channel):
         score -= 15
 
+    want = wanted_version(track, versions)
+    # "Clean Version" / "Radio Edit" name the version wanted, not an alternate take.
+    pt = _CLEAN_RE.sub(" ", t) if want == "clean" else t
     for word, penalty in _PENALTY_WORDS.items():
-        if re.search(rf"\b{re.escape(word)}\b", t) and word not in sp_title:
+        if re.search(rf"\b{re.escape(word)}\b", pt) and word not in sp_title:
             score -= penalty
+
+    if _version_mismatch(track, title, want):
+        score -= WRONG_VERSION_PENALTY
+    elif versions == "clean" and track.explicit is not False and _CLEAN_RE.search(t):
+        score += CLEAN_BONUS  # asked for clean: favour uploads that say so
+    elif _unlabelled_explicit(track, title, versions):
+        score -= UNLABELLED_PENALTY
 
     # Unexplained words in brackets ("Drumless Edition", "Club Mix") usually mean an
     # alternate version. Words also found in the Spotify title/artists are fine.
@@ -159,7 +202,8 @@ def _search(query: str) -> list[dict]:
     return [e for e in (result.get("entries") or []) if e and e.get("id")]
 
 
-def search_candidates(track: Track, queries: list[str] | None = None) -> list[Candidate]:
+def search_candidates(track: Track, queries: list[str] | None = None,
+                      versions: str = "match") -> list[Candidate]:
     """Score YouTube results for `track`, best first, de-duplicated by video id.
 
     With no `queries`, tries the default query and falls back to variants: YouTube
@@ -169,20 +213,22 @@ def search_candidates(track: Track, queries: list[str] | None = None) -> list[Ca
     auto = queries is None
     if auto:
         queries = [base, f"{track.primary_artist} {track.title} audio", f"{base} lyrics"]
+        if versions == "clean" and track.explicit is not False:
+            queries.insert(0, f"{base} clean")  # clean uploads rarely top a plain search
 
     found: dict[str, Candidate] = {}
     for query in queries:
         for e in _search(query):
-            found.setdefault(e["id"], Candidate.from_entry(e, track))
+            found.setdefault(e["id"], Candidate.from_entry(e, track, versions))
         if auto and found and max(c.score for c in found.values()) >= GOOD_SCORE:
             break
     return sorted(found.values(), key=lambda c: c.score, reverse=True)
 
 
-def find_match(track: Track) -> tuple[Candidate, list[Candidate]]:
+def find_match(track: Track, versions: str = "match") -> tuple[Candidate, list[Candidate]]:
     """Return the best candidate plus the runners-up (for the review screen)."""
     base = f"{track.primary_artist} - {track.title}"
-    cands = search_candidates(track)
+    cands = search_candidates(track, versions=versions)
     if not cands:
         raise NoMatchError(f"No YouTube results for {base!r}", [])
     best, rest = cands[0], cands[1:ALTERNATIVES + 1]
@@ -193,9 +239,14 @@ def find_match(track: Track) -> tuple[Candidate, list[Candidate]]:
     return best, rest
 
 
-def assess(track: Track, cand: Candidate) -> tuple[str, list[str]]:
+def assess(track: Track, cand: Candidate, versions: str = "match") -> tuple[str, list[str]]:
     """Return ("high" | "low", reasons) for whether a pick deserves a human look."""
     reasons = []
+    wrong = _version_mismatch(track, cand.title, wanted_version(track, versions))
+    if wrong:
+        reasons.append(f"Looks like the {wrong} version")
+    elif _unlabelled_explicit(track, cand.title, versions):
+        reasons.append("May be the explicit version (the video doesn't say it's clean)")
     if cand.duration and track.duration_s:
         diff = cand.duration - track.duration_s
         if abs(diff) > REVIEW_DURATION_DIFF:
